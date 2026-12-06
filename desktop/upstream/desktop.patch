@@ -549,3 +549,316 @@ index 99b6408..a191639 100644
      rollupOptions: {
        input: {
          app: resolve(__dirname, "index.html"),
+diff --git a/src/ui/settings-modal.tsx b/src/ui/settings-modal.tsx
+--- a/src/ui/settings-modal.tsx
++++ b/src/ui/settings-modal.tsx
+@@ -12,110 +12,113 @@
+ import { SearchField } from "@/ui/search-field";
+ import { BackToHelpChip } from "@/ui/settings/back-to-help-chip";
+ import { ChangedSettings } from "@/ui/settings/changed-settings";
+-import { ConfirmationsSection } from "@/ui/settings/confirmations-section";
+-import { countMatchesBySection, searchSettings } from "@/ui/settings/search-settings";
+-import { SettingsSearchQueryContext } from "@/ui/settings/settings-search-query";
+-import { SettingsSearchResults } from "@/ui/settings/settings-search-results";
+-import { SETTINGS_SECTION_ICONS } from "@/ui/settings/settings-section-icons";
+-import { SettingsSectionRows } from "@/ui/settings/settings-section-rows";
+-import { ShortcutsSettingsSection } from "@/ui/shortcuts-settings-section";
+-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+-
+-// -- Types --------------------------------------------------------------------
+-
+-interface SettingsModalProps {
+-  isOpen: boolean;
+-  onClose: () => void;
+-}
+-
+-// -- Sections -----------------------------------------------------------------
+-
+-const NAV_SECTIONS: readonly ModalNavSection<SettingsSectionId>[] = SETTINGS_SECTIONS.map(({ id, label, heading }) => ({
+-  id,
+-  label,
+-  heading,
+-  icon: SETTINGS_SECTION_ICONS[id],
+-}));
+-
+-const SectionContent: React.FC<{ section: SettingsSectionId }> = ({ section }) => {
+-  switch (section) {
+-    case "changed":
+-      return <ChangedSettings />;
+-    case "shortcuts":
+-      return <ShortcutsSettingsSection />;
+-    case "confirmations":
+-      return <ConfirmationsSection />;
+-    default:
+-      return <SettingsSectionRows section={section} />;
+-  }
+-};
+-
+-// -- Settings Modal -----------------------------------------------------------
+-
+-const SettingsModalBody: React.FC = () => {
+-  const settingsSection = useUIStore((s) => s.settingsSection);
+-  const settingsTarget = useUIStore((s) => s.settingsTarget);
+-  const setSettingsSection = useUIStore((s) => s.setSettingsSection);
+-  const viewportRef = useRef<HTMLDivElement | null>(null);
+-  const settingsQuery = useUIStore((s) => s.settingsQuery);
+-  const setSettingsQuery = useUIStore((s) => s.setSettingsQuery);
+-  const searchInputRef = useRef<HTMLInputElement>(null);
+-  const settingsState = useSettingsStore((s) => s);
+-  const results = useMemo(() => searchSettings(settingsQuery, settingsState), [settingsQuery, settingsState]);
+-
+-  useTypeToSearch(searchInputRef, settingsQuery, setSettingsQuery);
+-
+-  const revealPendingTarget = useCallback(() => {
+-    const viewport = viewportRef.current;
+-    const { settingsTarget: target, consumeSettingsTarget } = useUIStore.getState();
+-    if (!viewport || !target) return;
+-    const row =
+-      "setting" in target ? viewport.querySelector<HTMLElement>(`[data-setting-id="${target.setting}"]`) : null;
+-    if (row) revealElement(viewport, row);
+-    consumeSettingsTarget();
+-  }, []);
+-
+-  useLayoutEffect(() => {
+-    if (settingsTarget) revealPendingTarget();
+-  }, [settingsTarget, revealPendingTarget]);
+-
+-  const [initialScrollTop] = useState(() => useUIStore.getState().settingsScrollTop);
+-  const [scrollTopRef, trackScrollTop] = useTrackedScrollTop(initialScrollTop);
+-  useLayoutEffect(() => () => useUIStore.getState().rememberSettingsScrollTop(scrollTopRef.current), [scrollTopRef]);
+-  useScrollTopOnSearch(viewportRef, settingsQuery);
+-
+-  const navSections = useMemo(() => {
+-    if (results) return withMatchCounts(NAV_SECTIONS, countMatchesBySection(results));
+-    const changedCount = changedSettingIds(settingsState).length;
+-    if (changedCount === 0) return NAV_SECTIONS;
+-    return NAV_SECTIONS.map((section) =>
+-      section.id === "changed" ? { ...section, trailing: <MatchCount count={changedCount} /> } : section,
+-    );
+-  }, [results, settingsState]);
+-
+-  return (
+-    <>
+-      <ModalNavLayout
+-        sections={navSections}
+-        activeSection={results ? null : settingsSection}
+-        onSectionChange={setSettingsSection}
+-        sidebarHeader={
+-          <SearchField
+-            label="Search settings"
+-            value={settingsQuery}
+-            onChange={setSettingsQuery}
+-            inputRef={searchInputRef}
+-          />
+-        }
+-        contentClassName="px-6 pt-1 pb-4"
+-        contentInitialScrollTop={initialScrollTop}
+-        contentViewportRef={viewportRef}
+-        onContentInitialized={revealPendingTarget}
+-        onContentScrollTopChange={trackScrollTop}
+-      >
+-        <div data-settings-content>
+-          <SettingsSearchQueryContext value={settingsQuery}>
+-            {results ? <SettingsSearchResults results={results} /> : <SectionContent section={settingsSection} />}
++import { DesktopSettings } from "@/ui/settings/desktop-settings";
++import { ConfirmationsSection } from "@/ui/settings/confirmations-section";
++import { countMatchesBySection, searchSettings } from "@/ui/settings/search-settings";
++import { SettingsSearchQueryContext } from "@/ui/settings/settings-search-query";
++import { SettingsSearchResults } from "@/ui/settings/settings-search-results";
++import { SETTINGS_SECTION_ICONS } from "@/ui/settings/settings-section-icons";
++import { SettingsSectionRows } from "@/ui/settings/settings-section-rows";
++import { ShortcutsSettingsSection } from "@/ui/shortcuts-settings-section";
++import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
++
++// -- Types --------------------------------------------------------------------
++
++interface SettingsModalProps {
++  isOpen: boolean;
++  onClose: () => void;
++}
++
++// -- Sections -----------------------------------------------------------------
++
++const NAV_SECTIONS: readonly ModalNavSection<SettingsSectionId>[] = SETTINGS_SECTIONS.map(({ id, label, heading }) => ({
++  id,
++  label,
++  heading,
++  icon: SETTINGS_SECTION_ICONS[id],
++}));
++
++const SectionContent: React.FC<{ section: SettingsSectionId }> = ({ section }) => {
++  switch (section) {
++    case "general":
++      return <><DesktopSettings /><SettingsSectionRows section={section} /></>;
++    case "changed":
++      return <ChangedSettings />;
++    case "shortcuts":
++      return <ShortcutsSettingsSection />;
++    case "confirmations":
++      return <ConfirmationsSection />;
++    default:
++      return <SettingsSectionRows section={section} />;
++  }
++};
++
++// -- Settings Modal -----------------------------------------------------------
++
++const SettingsModalBody: React.FC = () => {
++  const settingsSection = useUIStore((s) => s.settingsSection);
++  const settingsTarget = useUIStore((s) => s.settingsTarget);
++  const setSettingsSection = useUIStore((s) => s.setSettingsSection);
++  const viewportRef = useRef<HTMLDivElement | null>(null);
++  const settingsQuery = useUIStore((s) => s.settingsQuery);
++  const setSettingsQuery = useUIStore((s) => s.setSettingsQuery);
++  const searchInputRef = useRef<HTMLInputElement>(null);
++  const settingsState = useSettingsStore((s) => s);
++  const results = useMemo(() => searchSettings(settingsQuery, settingsState), [settingsQuery, settingsState]);
++
++  useTypeToSearch(searchInputRef, settingsQuery, setSettingsQuery);
++
++  const revealPendingTarget = useCallback(() => {
++    const viewport = viewportRef.current;
++    const { settingsTarget: target, consumeSettingsTarget } = useUIStore.getState();
++    if (!viewport || !target) return;
++    const row =
++      "setting" in target ? viewport.querySelector<HTMLElement>(`[data-setting-id="${target.setting}"]`) : null;
++    if (row) revealElement(viewport, row);
++    consumeSettingsTarget();
++  }, []);
++
++  useLayoutEffect(() => {
++    if (settingsTarget) revealPendingTarget();
++  }, [settingsTarget, revealPendingTarget]);
++
++  const [initialScrollTop] = useState(() => useUIStore.getState().settingsScrollTop);
++  const [scrollTopRef, trackScrollTop] = useTrackedScrollTop(initialScrollTop);
++  useLayoutEffect(() => () => useUIStore.getState().rememberSettingsScrollTop(scrollTopRef.current), [scrollTopRef]);
++  useScrollTopOnSearch(viewportRef, settingsQuery);
++
++  const navSections = useMemo(() => {
++    if (results) return withMatchCounts(NAV_SECTIONS, countMatchesBySection(results));
++    const changedCount = changedSettingIds(settingsState).length;
++    if (changedCount === 0) return NAV_SECTIONS;
++    return NAV_SECTIONS.map((section) =>
++      section.id === "changed" ? { ...section, trailing: <MatchCount count={changedCount} /> } : section,
++    );
++  }, [results, settingsState]);
++
++  return (
++    <>
++      <ModalNavLayout
++        sections={navSections}
++        activeSection={results ? null : settingsSection}
++        onSectionChange={setSettingsSection}
++        sidebarHeader={
++          <SearchField
++            label="Search settings"
++            value={settingsQuery}
++            onChange={setSettingsQuery}
++            inputRef={searchInputRef}
++          />
++        }
++        contentClassName="px-6 pt-1 pb-4"
++        contentInitialScrollTop={initialScrollTop}
++        contentViewportRef={viewportRef}
++        onContentInitialized={revealPendingTarget}
++        onContentScrollTopChange={trackScrollTop}
++      >
++        <div data-settings-content>
++          <SettingsSearchQueryContext value={settingsQuery}>
++            {results ? <><DesktopSettings query={settingsQuery} /><SettingsSearchResults results={results} /></> : <SectionContent section={settingsSection} />}
+           </SettingsSearchQueryContext>
+         </div>
+       </ModalNavLayout>
+diff --git a/src/ui/settings/storage/storage-protection-row.tsx b/src/ui/settings/storage/storage-protection-row.tsx
+--- a/src/ui/settings/storage/storage-protection-row.tsx
++++ b/src/ui/settings/storage/storage-protection-row.tsx
+@@ -41,6 +41,10 @@
+ );
+ 
+ function descriptionFor(status: StorageProtection, browser: BrowserKind): React.ReactNode {
++  if (import.meta.env.VITE_COMPOSER_DESKTOP === "1") {
++    if (status === "protected") return "Composer has requested persistent storage for its local app profile.";
++    return <span>Projects are stored in Composer’s local app profile. Storage protection depends on Windows WebView2. <SettingLink setting="backUpAllProjects" /> regularly to keep a separate backup.</span>;
++  }
+   if (status === "protected") return PROTECTED_DESCRIPTION;
+   if (status === "unsupported") return <UnsupportedDescription />;
+   return browser === "chromium" ? <ChromiumSteps /> : UNPROTECTED_DESCRIPTION;
+diff --git a/src/ui/settings/desktop-settings.tsx b/src/ui/settings/desktop-settings.tsx
+new file mode 100644
+--- /dev/null
++++ b/src/ui/settings/desktop-settings.tsx
+@@ -0,0 +1,73 @@
++import { Button } from "@/ui/button";
++import { SettingRowLayout } from "@/ui/settings/setting-row-layout";
++import { useEffect, useState } from "react";
++
++type DesktopState = {
++  version: string;
++  autoUpdates: boolean;
++  rememberWindow: boolean;
++  dataFolder: string;
++  exportFolder: string;
++};
++
++function send(command: string, value?: boolean) {
++  window.dispatchEvent(new CustomEvent("composer-desktop:settings-command", { detail: { command, value } }));
++}
++
++const rows = [
++  { id: "updates", title: "App updates", description: "Check for newer Windows releases.", keywords: "version update install" },
++  { id: "autoUpdates", title: "Check for updates on startup", description: "Look for new versions when Composer opens.", keywords: "automatic update" },
++  { id: "rememberWindow", title: "Remember window size and position", description: "Restore the last window layout when Composer opens.", keywords: "window maximize display" },
++  { id: "discord", title: "Discord Rich Presence", description: "Choose what Composer shares with Discord.", keywords: "discord status privacy" },
++  { id: "data", title: "Local app data", description: "Open the folder containing your local profile and projects.", keywords: "storage projects folder data" },
++  { id: "exports", title: "Default export and backup folder", description: "Choose where native Save dialogs start.", keywords: "storage files backup export folder save" },
++] as const;
++
++const DesktopSettings: React.FC<{ query?: string }> = ({ query = "" }) => {
++  const [state, setState] = useState<DesktopState>();
++  const desktop = import.meta.env.VITE_COMPOSER_DESKTOP === "1";
++  useEffect(() => {
++    if (!desktop) return;
++    const receive = (event: Event) => setState((event as CustomEvent<DesktopState>).detail);
++    window.addEventListener("composer-desktop:settings-state", receive);
++    send("read");
++    return () => window.removeEventListener("composer-desktop:settings-state", receive);
++  }, [desktop]);
++  if (!desktop) return null;
++  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
++  const matches = rows.filter(row => terms.every(term => (row.title + " " + row.description + " " + row.keywords).toLowerCase().includes(term)));
++  if (!matches.length) return null;
++  return (
++    <section className="border-b border-(--divider) pb-2 mb-2" aria-label="Windows desktop">
++      <h3 className="pt-3 pb-1 text-xs font-semibold text-(--muted)">Windows desktop</h3>
++      {matches.map(row => (
++        <SettingRowLayout key={row.id}>
++          <div className="min-w-0">
++            <div className="text-sm font-medium">{row.title}</div>
++            <div className="text-xs text-(--muted) mt-1 break-all">
++              {row.description}
++              {row.id === "updates" && state && <div className="mt-1">Installed version: {state.version}</div>}
++              {row.id === "data" && state && <div className="mt-1">{state.dataFolder}</div>}
++              {row.id === "exports" && state && <div className="mt-1">{state.exportFolder || "Windows default"}</div>}
++            </div>
++          </div>
++          {(row.id === "autoUpdates" || row.id === "rememberWindow") ? (
++            <Button variant="secondary" size="lg" disabled={!state} aria-pressed={state?.[row.id] ?? false}
++              onClick={() => send(row.id, !state?.[row.id])}>{state?.[row.id] ? "On" : "Off"}</Button>
++          ) : row.id === "exports" ? (
++            <div className="flex gap-2">
++              <Button variant="secondary" size="lg" onClick={() => send("choose-export")}>Choose</Button>
++              <Button variant="secondary" size="lg" disabled={!state?.exportFolder} onClick={() => send("reset-export")}>Reset</Button>
++            </div>
++          ) : (
++            <Button variant="secondary" size="lg" onClick={() => send(row.id)}>
++              {row.id === "updates" ? "Check" : row.id === "discord" ? "Configure" : "Open folder"}
++            </Button>
++          )}
++        </SettingRowLayout>
++      ))}
++    </section>
++  );
++};
++
++export { DesktopSettings };

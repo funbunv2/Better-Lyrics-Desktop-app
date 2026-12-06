@@ -22,6 +22,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        RestoreDesktopWindow();
         SourceInitialized += AddDiscordMenuItem;
         StateChanged += (_, _) =>
         {
@@ -33,6 +34,7 @@ public partial class MainWindow : Window
         ClientArea.SizeChanged += (_, _) => FitEditorToWorkArea();
         Loaded += InitializeEditor;
         Closing += PrepareToClose;
+        Closed += SaveDesktopWindow;
         Closed += DisposeEditor;
         Closed += FinishUpdateOnClose;
     }
@@ -188,6 +190,11 @@ public partial class MainWindow : Window
                 var command = ReadMessageString(body, "command");
                 Dispatcher.InvokeAsync(() => RunWindowCommand(command));
                 break;
+            case "desktop-settings":
+                var settingsCommand = ReadMessageString(body, "command");
+                var settingsValue = body.TryGetProperty("value", out var toggle) && toggle.ValueKind == JsonValueKind.True;
+                Dispatcher.InvokeAsync(() => RunDesktopSettingsCommand(settingsCommand, settingsValue));
+                break;
             case "open-dialog":
                 Dispatcher.InvokeAsync(ShowOpenDialog);
                 break;
@@ -251,6 +258,7 @@ public partial class MainWindow : Window
                     Title = "Save Composer export",
                     FileName = Path.GetFileName(e.ResultFilePath),
                     OverwritePrompt = true,
+                    InitialDirectory = Directory.Exists(desktopPreferences.ExportFolder) ? desktopPreferences.ExportFolder : string.Empty,
                 };
                 if (dialog.ShowDialog(this) == true) e.ResultFilePath = dialog.FileName;
                 else e.Cancel = true;

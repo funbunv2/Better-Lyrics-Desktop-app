@@ -27,6 +27,10 @@ pwsh -NoProfile -File scripts/Build-Installer.ps1 -Version 1.0.0
 
 Run the commands from the `desktop` directory in the GitHub fork. The installer script uses a pinned WiX compiler in the build cache and also produces a runnable app folder at `artifacts/win-x64-1.0.0`.
 
+## Desktop settings
+
+Open Composer's Settings → General to find Windows desktop controls. Check for updates, toggle startup checks, remember window size and position, configure Discord Rich Presence, open the local data folder, or choose a default folder for native export and backup Save dialogs. These preferences are stored locally in `desktop-settings.json`. The existing WebView2 project database remains in its original profile; changing the export folder does not move projects. Save & Storage uses desktop-specific guidance instead of suggesting installation in a browser.
+
 ## App updates
 
 Composer checks GitHub Releases once at startup after the editor is ready. To check manually, open the Windows system menu with **Alt+Space → Check for updates…**. Stable releases with a higher version number are offered for installation. The updater downloads the Windows MSI, checks its expected size and GitHub-provided SHA-256 digest, and asks before closing Composer through its existing autosave process. Windows Installer performs the upgrade; reopen Composer after it finishes. Local project data is retained by the existing per-user upgrade mechanism. Preview Actions artifacts are never offered as updates.

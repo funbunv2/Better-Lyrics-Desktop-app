@@ -33,7 +33,7 @@ public partial class MainWindow
     {
         if (automaticUpdateChecked) return;
         automaticUpdateChecked = true;
-        _ = CheckForUpdatesAsync(false);
+        if (desktopPreferences.AutoUpdates) _ = CheckForUpdatesAsync(false);
     }
 
     private async Task CheckForUpdatesAsync(bool manual)

@@ -2,6 +2,11 @@
   const bridge = window.chrome?.webview;
   if (window !== window.top || location.origin !== "http://localhost:4173" || !bridge) return;
 
+  window.addEventListener("composer-desktop:settings-command", (event) => {
+    const { command, value } = event.detail ?? {};
+    if (typeof command === "string") bridge.postMessage({ kind: "desktop-settings", command, value });
+  });
+
   let consumer;
   let presencePreferences = { enabled: false };
 
@@ -82,6 +87,9 @@
 
   bridge.addEventListener("message", (event) => {
     const { kind, id } = event.data ?? {};
+    if (kind === "desktop-settings-state") {
+      window.dispatchEvent(new CustomEvent("composer-desktop:settings-state", { detail: event.data }));
+    }
     if (kind === "window-state") {
       const label = event.data.maximized ? "Restore" : "Maximize";
       maximize.toggleAttribute("data-maximized", event.data.maximized);
