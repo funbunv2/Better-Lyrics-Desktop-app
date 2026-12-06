@@ -3078,7 +3078,7 @@ diff --git a/src/audio/native-model-runtime.ts b/src/audio/native-model-runtime.
 new file mode 100644
 --- /dev/null
 +++ b/src/audio/native-model-runtime.ts
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,116 @@
 +import type { OrtSession, OrtTensor } from "@/audio/ort-runtime";
 +
 +const ROOT = "/__desktop/native-models";
@@ -3089,7 +3089,14 @@ new file mode 100644
 +
 +async function request(path: string, method: string, body?: Blob | ArrayBuffer, timeout = 120000) {
 +  const response = await fetch(ROOT + path, { method, headers, body, cache: "no-store", signal: AbortSignal.timeout(timeout) });
-+  if (!response.ok) throw new Error("Native model engine returned " + response.status);
++  if (!response.ok) {
++    let detail = "";
++    try {
++      const error = await response.json() as { stage?: string; message?: string };
++      if (error.stage && error.message) detail = " — " + error.stage + ": " + error.message;
++    } catch { /* Status-only responses are valid for disabled or rejected requests. */ }
++    throw new Error("Native model engine returned " + response.status + detail);
++  }
 +  return response;
 +}
 +

@@ -61,6 +61,7 @@ internal sealed class NativeModelInference : IDisposable
         }
         await gate.WaitAsync(context.RequestAborted);
         string? opened = null;
+        string stage = route[2];
         try
         {
             if (disposed) { context.Response.StatusCode = 503; return; }
@@ -75,12 +76,15 @@ internal sealed class NativeModelInference : IDisposable
             {
                 if (sessions.Count >= MaxSessions || sessions.Values.Sum(x => x.ModelBytes) >= 1024L * 1024 * 1024)
                 { context.Response.StatusCode = 409; return; }
+                stage = "reading model";
                 var model = await ReadBody(request, MaxModelBytes, context.RequestAborted);
+                stage = "opening model (" + model.LongLength + " bytes)";
                 if (sessions.Values.Sum(x => x.ModelBytes) + model.LongLength > 1024L * 1024 * 1024)
                 { context.Response.StatusCode = 409; return; }
                 using var options = new SessionOptions
                 {
                     EnableMemoryPattern = false,
+                    EnableCpuMemArena = false,
                     ExecutionMode = ExecutionMode.ORT_SEQUENTIAL,
                     GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
                 };
@@ -102,7 +106,7 @@ internal sealed class NativeModelInference : IDisposable
                     catch (Exception error) when (error is OnnxRuntimeException or InvalidOperationException or DllNotFoundException)
                     {
                         System.Diagnostics.Trace.TraceWarning("DirectML unavailable; using native CPU: {0}", error.Message);
-                        using var cpuOptions = new SessionOptions { GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL };
+                        using var cpuOptions = new SessionOptions { EnableCpuMemArena = false, EnableMemoryPattern = false, GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL };
                         session = new InferenceSession(model, cpuOptions);
                         provider = "CPU";
                     }
@@ -118,6 +122,7 @@ internal sealed class NativeModelInference : IDisposable
             {
                 var bytes = await ReadBody(request, MaxTensorBytes, context.RequestAborted);
                 var input = ReadTensors(bytes, entry.Session);
+                stage = "running model (" + entry.Provider + ")";
                 using var outputs = entry.Session.Run(input);
                 entry.LastUse = DateTime.UtcNow;
                 await WriteOutputs(context, outputs);
@@ -135,22 +140,29 @@ internal sealed class NativeModelInference : IDisposable
                 IDisposableReadOnlyCollection<DisposableNamedOnnxValue>? outputs = null;
                 try
                 {
-                    foreach (var graph in graphs)
+                    for (int index = 0; index < graphs.Length; index++)
                     {
+                        var graph = graphs[index];
+                        stage = $"RoFormer graph {index + 1}/{graphs.Length} ({graph.Provider})";
                         context.RequestAborted.ThrowIfCancellationRequested();
                         var next = graph.Session.Run(input);
                         outputs?.Dispose();
                         outputs = next;
                         graph.LastUse = DateTime.UtcNow;
-                        if (graph != graphs[^1])
+                        if (index + 1 < graphs.Length)
                         {
-                            var index = Array.IndexOf(graphs, graph);
                             var following = graphs[index + 1].Session;
-                            input = new List<NamedOnnxValue> {
-                                NamedOnnxValue.CreateFromTensor(following.InputNames[0], outputs.First().AsTensor<float>())
-                            };
+                            var output = outputs.Single();
+                            var name = following.InputNames.Single();
+                            // The original export preserves float32 at the outer boundaries only.
+                            // Internal split graphs can exchange float16 tensors. Preserve their exact
+                            // native element type and shape, and keep the owning output alive until
+                            // the following graph's synchronous Run has completed.
+                            stage += " → graph " + (index + 2);
+                            input = new List<NamedOnnxValue> { ForwardTensor(output, name, following.InputMetadata[name]) };
                         }
                     }
+                    stage = "RoFormer final output";
                     await WriteOutputs(context, outputs!);
                     foreach (var graph in graphs) graph.LastUse = DateTime.UtcNow;
                 }
@@ -163,11 +175,34 @@ internal sealed class NativeModelInference : IDisposable
         {
             if (opened is not null) Release(opened);
             if (route.Length == 4 && route[2] == "run") Release(route[3]);
-            System.Diagnostics.Trace.TraceWarning("Native model inference unavailable: {0}", error.Message);
-            if (!context.Response.HasStarted) context.Response.StatusCode = 503;
+            System.Diagnostics.Trace.TraceWarning("Native model inference failed at {0}: {1}", stage, error);
+            if (!context.Response.HasStarted && !context.RequestAborted.IsCancellationRequested)
+            {
+                context.Response.StatusCode = 503;
+                // Only the trusted local editor can access this endpoint. Return useful context
+                // without publishing tensor contents or writing any remote diagnostic events.
+                var message = error.Message;
+                if (message.Length > 1200) message = message[..1200];
+                await context.Response.WriteAsJsonAsync(new { stage, message }, cancellationToken: context.RequestAborted);
+            }
             else context.Abort();
         }
         finally { gate.Release(); }
+    }
+
+    internal static NamedOnnxValue ForwardTensor(NamedOnnxValue output, string name, NodeMetadata expected)
+    {
+        // The legacy API creates a named input over the same tensor; its owning
+        // DisposableNamedOnnxValue must remain alive during the next Run.
+        if (output.Value is Tensor<float> fp32 && expected.ElementType == typeof(float))
+            return NamedOnnxValue.CreateFromTensor(name, fp32);
+        if (output.Value is Tensor<Float16> fp16 && expected.ElementType == typeof(Float16))
+            return NamedOnnxValue.CreateFromTensor(name, fp16);
+        if (output.Value is Tensor<long> i64 && expected.ElementType == typeof(long))
+            return NamedOnnxValue.CreateFromTensor(name, i64);
+        if (output.Value is Tensor<int> i32 && expected.ElementType == typeof(int))
+            return NamedOnnxValue.CreateFromTensor(name, i32);
+        throw new InvalidDataException($"Incompatible graph tensor '{output.Name}': {output.Value?.GetType().Name} → {expected.ElementType.Name}");
     }
 
     private static async Task WriteOutputs(HttpContext context, IDisposableReadOnlyCollection<DisposableNamedOnnxValue> outputs)
