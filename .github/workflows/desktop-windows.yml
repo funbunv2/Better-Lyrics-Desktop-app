@@ -3,16 +3,23 @@ name: Desktop Windows
 on:
   push:
     branches: [main]
-    tags: ['v*']
   workflow_dispatch:
+
+# Keep version selection, build and publishing in the same serialized workflow.
+concurrency:
+  group: desktop-windows-release
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     runs-on: windows-2025
     timeout-minutes: 45
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -34,16 +41,23 @@ jobs:
         id: version
         shell: pwsh
         run: |
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            if ($env:GITHUB_REF_NAME -notmatch '^v(\d+\.\d+\.\d+)$') {
-              throw 'Release tags must use vMAJOR.MINOR.PATCH.'
-            }
-            $version = $Matches[1]
-          } else {
-            [xml]$project = Get-Content desktop/src/Composer.Desktop/Composer.Desktop.csproj -Raw
-            $version = [string]($project.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ } | Select-Object -First 1)
-            if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid project version.' }
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          [xml]$project = Get-Content desktop/src/Composer.Desktop/Composer.Desktop.csproj -Raw
+          $configured = [string]($project.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ } | Select-Object -First 1)
+          if ($configured -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid project version.' }
+          $version = [version]$configured
+          $tags = @(git ls-remote --tags --refs origin | ForEach-Object {
+            if ($_ -match 'refs/tags/v(\d+\.\d+\.\d+)$') { [version]$Matches[1] }
+          } | Sort-Object -Descending)
+          if ($tags.Count -gt 0 -and $tags[0] -ge $version) {
+            $last = $tags[0]
+            $version = [version]::new($last.Major, $last.Minor, ($last.Build + 1))
           }
+          if ($version.Major -gt 255 -or $version.Minor -gt 255 -or $version.Build -gt 65535) {
+            throw 'Version exceeds Windows Installer limits. Advance the configured major or minor version.'
+          }
+          Write-Host "Building release v$version"
           "version=$version" >> $env:GITHUB_OUTPUT
       - name: Build Windows MSI
         shell: pwsh
@@ -83,7 +97,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -91,19 +105,29 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: BetterLyricsComposer-*-win-x64
-          merge-multiple: true
+          name: BetterLyricsComposer-${{ needs.build.outputs.version }}-win-x64
           path: release
       - name: Publish versioned release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          TAG: v${{ needs.build.outputs.version }}
+          VERSION: ${{ needs.build.outputs.version }}
+          TARGET_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+          installer="release/BetterLyricsComposer-$VERSION-win-x64.msi"
+          source="release/BetterLyricsComposer-$VERSION-composer-source.zip"
+          test -s "$installer"
+          test -s "$source"
+          # Never overwrite a release or a pre-existing version tag.
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release/*.msi release/*.zip
-          else
-            gh release create "$TAG" release/*.msi release/*.zip --verify-tag --title "Better Lyrics Desktop app ${TAG#v}" --generate-notes
+            echo "::error::Release $TAG already exists. Run the full workflow again to allocate a new version."
+            exit 1
           fi
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "::error::Tag $TAG already exists. Run the full workflow again to allocate a new version."
+            exit 1
+          fi
+          gh release create "$TAG" "$installer" "$source" --target "$TARGET_SHA" --title "Better Lyrics Desktop app $VERSION" --generate-notes --latest

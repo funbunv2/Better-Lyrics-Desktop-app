@@ -33,9 +33,9 @@ Composer checks GitHub Releases once at startup after the editor is ready. To ch
 
 ## Automatic Windows builds
 
-The Desktop Windows workflow runs on pushes to `main`, and can also be started manually from the repository's Actions tab. If Actions is disabled for this fork, enable workflows first. Download the MSI and matching Composer source ZIP from the completed run's Artifacts section.
+The Desktop Windows workflow runs on pushes to `main`, and can also be started manually from `main` in the repository's Actions tab. Each successful build publishes a new stable GitHub release with a Windows MSI and matching Composer source ZIP. Failed builds do not publish releases. Installers can also be downloaded from the completed run's Artifacts section.
 
-Normal builds use the version in `src/Composer.Desktop/Composer.Desktop.csproj`. To publish a new release, push a new tag such as `v1.0.1` after testing the build. The tag supplies the installer version and the workflow creates a GitHub release with both downloads. Existing releases and tags are not changed by normal builds.
+The workflow automatically selects the next patch version above existing version tags, using the version in `src/Composer.Desktop/Composer.Desktop.csproj` as a minimum. For example, `v1.0.0` is followed by `v1.0.1`, then `v1.0.2`. To start a new minor or major version, raise the project version before pushing. No manual tag is required. GitHub serializes release workflows; if several pushes arrive while a build is running, it may replace an older queued run with the newest one. Existing releases and tags are never overwritten.
 
 ## Update Composer
 
