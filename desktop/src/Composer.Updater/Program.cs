@@ -156,10 +156,17 @@ internal sealed class UpdateWindow : Window
                 catch (ArgumentException) { }
                 using (parent)
                 {
-                    if (parent is not null && parent.StartTime.ToUniversalTime().Ticks == parentStarted)
+                    if (parent is not null)
                     {
-                        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-                        await parent.WaitForExitAsync(timeout.Token);
+                        try
+                        {
+                            if (parent.StartTime.ToUniversalTime().Ticks == parentStarted)
+                            {
+                                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+                                await parent.WaitForExitAsync(timeout.Token);
+                            }
+                        }
+                        catch (InvalidOperationException) when (parent.HasExited) { }
                     }
                 }
             });
@@ -203,7 +210,8 @@ internal sealed class UpdateWindow : Window
             if (installed)
             {
                 // The running helper cannot remove its own executable. The next Composer launch cleans its staging directory.
-                File.WriteAllText(Path.Combine(Path.GetDirectoryName(package)!, "completed"), "");
+                try { File.WriteAllText(Path.Combine(Path.GetDirectoryName(package)!, "completed"), ""); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             }
             Close();
         }

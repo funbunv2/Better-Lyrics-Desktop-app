@@ -1492,7 +1492,7 @@ new file mode 100644
 +      <p className="mt-1 text-xs text-(--muted)">{formatFileSize(totalBytes)} · Verified before installation</p>
 +    </div>}
 +    {(phase === "checking" || phase === "verifying" || phase === "installing") && <div role="status" className="mt-4 text-sm text-(--muted)">
-+      {phase === "checking" ? "Looking for the latest Windows release." : phase === "verifying" ? "Checking the installer integrity." : "Saving your work before opening Windows Installer."}
++      {phase === "checking" ? "Looking for the latest Windows release." : phase === "verifying" ? "Checking the installer integrity." : "Saving your work before starting the Composer updater."}
 +    </div>}
 +    {phase === "downloading" && <div className="mt-5">
 +      <div role="progressbar" aria-label="Downloading installer" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}
@@ -1501,7 +1501,7 @@ new file mode 100644
 +      </div>
 +      <p className="mt-2 text-xs text-(--muted) tabular-nums">{formatFileSize(receivedBytes)} of {formatFileSize(totalBytes)} · {progress}%</p>
 +    </div>}
-+    {phase === "ready" && <p className="mt-4 text-sm">Composer will save your work and close before Windows Installer opens.</p>}
++    {phase === "ready" && <p className="mt-4 text-sm">Composer will save your work, install the update, and reopen automatically.</p>}
 +    {phase === "error" && <p role="alert" className="mt-4 text-sm text-composer-negative">{update.error}</p>}
 +    <div className="mt-6 flex flex-wrap justify-end gap-2">
 +      {(phase === "downloading" || phase === "checking") && <Button variant="ghost" onClick={() => command("update-cancel")}>{phase === "checking" ? "Cancel check" : "Cancel download"}</Button>}
