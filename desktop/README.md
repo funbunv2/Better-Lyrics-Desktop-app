@@ -2,6 +2,8 @@
 
 This desktop build runs [Better Lyrics Composer](https://github.com/better-lyrics/composer) in a C# .NET 10 WPF window. It bundles the upstream React editor, fonts, and ONNX Runtime Web. A single WebView2 control renders the editor and its separate Timeline preview frame. The desktop app serves these files through an in-process Kestrel server bound to loopback. Local editing, playback, preview, and export work offline.
 
+[Privacy policy](../PRIVACY.md)
+
 ## Install and open files
 
 Download the MSI from [GitHub Releases](https://github.com/funbunv2/Better-Lyrics-Desktop-app/releases/latest) and open **Better Lyrics Composer** from Start. Use **Ctrl+O**, drop files on the editor, or select **Open with → Better Lyrics Composer** for a `.composer` file in Explorer. Explorer opens files in the existing window. The desktop profile and autosaves are stored under `%LOCALAPPDATA%\Better Lyrics Composer\WebView2`. To move projects from the website, export a Composer backup there and import it in the desktop app.

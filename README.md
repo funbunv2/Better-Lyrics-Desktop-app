@@ -2,6 +2,8 @@
 
 A standalone Windows build of Better Lyrics Composer. [Download the Windows installer](https://github.com/funbunv2/Better-Lyrics-Desktop-app/releases/latest) or see the [Visual Studio solution and build instructions](desktop/README.md).
 
+[Privacy policy](PRIVACY.md)
+
 The Windows app lives in [desktop/](desktop/). This repository is a fork of [Better Lyrics Composer](https://github.com/better-lyrics/composer).
 
 ---
