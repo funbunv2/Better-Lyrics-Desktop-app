@@ -1,0 +1,545 @@
+diff --git a/src/App.tsx b/src/App.tsx
+index 0e87d79..6b51daf 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -33,9 +33,11 @@ import { useProjectStore } from "@/stores/project";
+ import { useUIStore } from "@/stores/ui";
+ import { GuideCard } from "@/tour/guide-card";
+ import { useTour } from "@/tour/use-tour";
++import { useOpenProjectArtwork } from "@/hooks/unison/useOpenProjectArtwork";
+ import { useRangePlayback } from "@/views/timeline/use-range-playback";
+ import "@/tour/tour-theme.css";
+ import { AppHeader } from "@/ui/app-header";
++import { DesktopPresence } from "@/ui/desktop-presence";
+ import { HelpModal } from "@/ui/help-modal";
+ import { OverlayHosts } from "@/ui/overlay-hosts";
+ import { APP_SETTING_LINK_HOST, SettingLinkContext } from "@/ui/setting-link-context";
+@@ -66,6 +68,8 @@ const AppShell: React.FC = () => {
+   const navigate = useNavigate();
+   const screen = screenForPath(pathname);
+   const isEditor = screen === "editor";
++  const desktop = import.meta.env.VITE_COMPOSER_DESKTOP === "1";
++  const { editorCover, publicCover } = useOpenProjectArtwork(desktop && isEditor);
+   const unisonEnabled = useUnisonFeatures().enabled;
+   const [unisonVisited, setUnisonVisited] = useState(screen === "unison");
+   if (screen === "unison" && !unisonVisited) setUnisonVisited(true);
+@@ -162,8 +166,10 @@ const AppShell: React.FC = () => {
+   return (
+     <div data-screen={screen} className="flex flex-col h-screen bg-composer-bg-dark text-composer-text">
+       <MusicBrainzWarmup />
++      {desktop && <DesktopPresence screen={screen} projectCover={publicCover} />}
+       <AppHeader
+         screen={screen}
++        editorCover={editorCover}
+         onSettingsOpen={() => openSettings()}
+         onHelpOpen={() => openHelp()}
+         onTourStart={startTourFromHeader}
+diff --git a/src/audio/ort-runtime.ts b/src/audio/ort-runtime.ts
+index cf8a080..2379dd9 100644
+--- a/src/audio/ort-runtime.ts
++++ b/src/audio/ort-runtime.ts
+@@ -72,7 +72,10 @@ async function loadOrt(backend: Backend, profile: boolean): Promise<Ort> {
+   const mod = backend === "wasm" ? await import("onnxruntime-web") : await import("onnxruntime-web/webgpu");
+   const candidate = (mod as unknown as { default?: Ort }).default ?? (mod as unknown as Ort);
+   candidate.env.wasm.numThreads = 1;
+-  candidate.env.wasm.wasmPaths = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${getOrtVersion()}/dist/`;
++  candidate.env.wasm.wasmPaths =
++    import.meta.env.VITE_COMPOSER_DESKTOP === "1"
++      ? `${globalThis.location.origin}/desktop-ort/`
++      : `https://cdn.jsdelivr.net/npm/onnxruntime-web@${getOrtVersion()}/dist/`;
+   // Discrete GPU on hybrid graphics; chooseBackend probes with the same options.
+   if (candidate.env.webgpu) candidate.env.webgpu.powerPreference = WEBGPU_POWER_PREFERENCE;
+   // Switched on for one chunk by the pipeline: timestamp-query mode makes profiled runs much slower.
+diff --git a/src/desktop-window.css b/src/desktop-window.css
+new file mode 100644
+index 0000000..500a624
+--- /dev/null
++++ b/src/desktop-window.css
+@@ -0,0 +1,120 @@
++[data-desktop-header],
++.desktop-window-bar {
++  app-region: drag;
++}
++
++[data-desktop-header] :is(a, button, input, select, textarea, [role="button"]),
++.desktop-window-buttons {
++  app-region: no-drag;
++}
++
++[data-desktop-header] {
++  grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr);
++}
++
++.desktop-window-slot {
++  flex: none;
++  border-inline-start: 1px solid var(--divider);
++  padding-inline-start: 0.375rem;
++  margin-inline-start: 0.375rem;
++}
++
++.desktop-window-bar {
++  display: flex;
++  justify-content: flex-end;
++  padding: 0.375rem 0.75rem;
++  background: var(--color-composer-bg-dark);
++  color: var(--color-composer-text);
++}
++
++.desktop-window-bar[hidden] {
++  display: none;
++}
++
++.desktop-window-buttons {
++  display: flex;
++  gap: 0.125rem;
++  color: var(--muted);
++}
++
++.desktop-window-buttons button {
++  display: grid;
++  width: 2.375rem;
++  height: 2.25rem;
++  place-items: center;
++  border-radius: 10px;
++}
++
++.desktop-window-buttons button:hover,
++.desktop-window-buttons button:focus-visible {
++  color: var(--color-composer-text);
++  background: var(--layer-2);
++}
++
++.desktop-window-buttons button:focus-visible {
++  outline: 2px solid var(--color-composer-accent);
++  outline-offset: -2px;
++}
++
++.desktop-window-buttons [data-command="close"]:hover {
++  color: var(--color-composer-error-text);
++  background: color-mix(in oklab, var(--color-composer-error) 48%, var(--color-composer-bg-dark));
++}
++
++.desktop-window-buttons svg {
++  width: 1rem;
++  height: 1rem;
++  fill: none;
++  stroke: currentColor;
++  stroke-width: 1.4;
++  stroke-linecap: round;
++}
++
++.desktop-window-buttons :is(button:not([data-maximized]) svg + svg, [data-maximized] svg:first-child) {
++  display: none;
++}
++
++@media (max-width: 1440px) {
++  [data-desktop-header] [data-desktop-tab-shortcut] {
++    display: none;
++  }
++}
++
++@media (max-width: 960px) {
++  [data-desktop-header="editor"] {
++    grid-template-columns: minmax(0, 1fr) auto;
++    grid-template-rows: 3.5rem auto;
++    height: auto;
++    row-gap: 0;
++  }
++
++  [data-desktop-header="editor"] > nav {
++    grid-column: 1 / -1;
++    grid-row: 2;
++    justify-self: center;
++    max-width: 100%;
++    margin-block-end: 0.5rem;
++    overflow-x: auto;
++    app-region: no-drag;
++  }
++}
++
++@media (max-width: 640px) {
++  [data-desktop-header]:not([data-desktop-header="editor"]):has(> nav) {
++    grid-template-columns: minmax(0, 1fr) auto;
++    grid-template-rows: 3.5rem auto;
++    height: auto;
++    row-gap: 0;
++  }
++
++  [data-desktop-header]:not([data-desktop-header="editor"]) > nav {
++    grid-column: 1 / -1;
++    grid-row: 2;
++    justify-self: center;
++    margin-block-end: 0.5rem;
++  }
++
++  .desktop-window-buttons button {
++    width: 2rem;
++  }
++}
+diff --git a/src/hooks/unison/useOpenProjectArtwork.ts b/src/hooks/unison/useOpenProjectArtwork.ts
+new file mode 100644
+index 0000000..6683ea7
+--- /dev/null
++++ b/src/hooks/unison/useOpenProjectArtwork.ts
+@@ -0,0 +1,23 @@
++import { projectAudioSource } from "@/audio/project-audio-source";
++import { useUnisonFeatures } from "@/hooks/unison/useUnisonFeatures";
++import { useUnisonLyric } from "@/hooks/unison/useUnisonLyric";
++import { artworkUrl } from "@/lib/unison/endpoints";
++import { useAudioStore } from "@/stores/audio";
++import { useProjectStore } from "@/stores/project";
++
++function useOpenProjectArtwork(enabled: boolean) {
++  const thumbnail = useProjectStore((state) => state.metadata.thumbnailDataUrl);
++  const linkedId = useProjectStore((state) => state.unisonLyricId);
++  const audioVideoId = useAudioStore((state) => {
++    const audio = projectAudioSource(state);
++    return audio?.kind === "youtube" ? audio.videoId : undefined;
++  });
++  const unison = useUnisonFeatures().enabled && enabled;
++  const lyricId = Number(linkedId);
++  const linkedLyric = useUnisonLyric(unison && !audioVideoId && Number.isSafeInteger(lyricId) && lyricId > 0 ? lyricId : null);
++  const videoId = audioVideoId ?? linkedLyric.data?.videoId;
++  const publicCover = unison && videoId && /^[\w-]{11}$/.test(videoId) ? artworkUrl(videoId) : undefined;
++  return { editorCover: thumbnail || publicCover, publicCover };
++}
++
++export { useOpenProjectArtwork };
+diff --git a/src/hooks/useMusicBrainzMatch.ts b/src/hooks/useMusicBrainzMatch.ts
+index 1abb077..a64199b 100644
+--- a/src/hooks/useMusicBrainzMatch.ts
++++ b/src/hooks/useMusicBrainzMatch.ts
+@@ -34,7 +34,7 @@ type MusicBrainzMatch =
+ 
+ // -- Hook ---------------------------------------------------------------------
+ 
+-function useMusicBrainzMatch(chosenRecordingId: string | null, requested: boolean): MusicBrainzMatch {
++function useMusicBrainzMatch(chosenRecordingId: string | null, requested: boolean, active = true): MusicBrainzMatch {
+   const mode = useSettingsStore((state) => state.musicBrainzLookup);
+   const title = useProjectStore((state) => state.metadata.title.trim());
+   const artist = useProjectStore((state) => state.metadata.artists[0]?.trim() ?? "");
+@@ -43,7 +43,7 @@ function useMusicBrainzMatch(chosenRecordingId: string | null, requested: boolea
+ 
+   const identityKey = useDebouncedValue(JSON.stringify({ title, artist, isrc }), IDENTITY_DEBOUNCE_MS);
+   const query = useMemo((): SongQuery => JSON.parse(identityKey), [identityKey]);
+-  const enabled = mode !== "off" && query.title !== "" && (mode === "auto" || requested);
++  const enabled = active && mode !== "off" && query.title !== "" && (mode === "auto" || requested);
+ 
+   const search = useQuery<MbSearchResponse>({
+     queryKey: ["musicbrainz-search", query.title, query.artist, query.isrc],
+diff --git a/src/index.css b/src/index.css
+index f4a3b99..466c53f 100644
+--- a/src/index.css
++++ b/src/index.css
+@@ -1,5 +1,5 @@
+-@import url("https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700&display=swap");
+-@import url("https://fonts.googleapis.com/css2?family=Geist+Mono:wght@500;600&display=swap");
++@import url("/desktop-fonts/fonts.css");
++@import "./desktop-window.css";
+ @import "tailwindcss";
+ @import "@braccato/core/styles/variables.css" layer(braccato-defaults);
+ @import "@braccato/core/styles/lyrics.css";
+diff --git a/src/main.tsx b/src/main.tsx
+index f849f08..1c3009e 100644
+--- a/src/main.tsx
++++ b/src/main.tsx
+@@ -7,6 +7,22 @@ import "@/index.css";
+ if (typeof document !== "undefined") {
+   redirectBootEntry();
+   initTheme();
++
++  if (import.meta.env.VITE_COMPOSER_DESKTOP === "1") {
++    window.addEventListener("composer-desktop:prepare-close", (event) => {
++      if (!(event instanceof CustomEvent) || typeof event.detail !== "function") return;
++      const reply: (saved: boolean) => void = event.detail;
++      void Promise.all([import("@/lib/persistence-debounce"), import("@/lib/save-status")])
++        .then(async ([{ flushPendingSave }, { getSaveStatus }]) => {
++          await flushPendingSave();
++          reply(getSaveStatus() === "saved");
++        })
++        .catch((error: unknown) => {
++          console.error("[Composer] Could not finish autosave before closing", error);
++          reply(false);
++        });
++    });
++  }
+ }
+ 
+ export const createRoot = ViteReactSSG({ routes });
+diff --git a/src/ui/app-header.tsx b/src/ui/app-header.tsx
+index 48a20b2..311a121 100644
+--- a/src/ui/app-header.tsx
++++ b/src/ui/app-header.tsx
+@@ -8,6 +8,7 @@ import { ThemeMenu } from "@/ui/theme-menu";
+ import { HeaderAccount } from "@/ui/unison/account-menu";
+ import { type AppScreen, LIBRARY_PATH, UNISON_PATH } from "@/utils/app-routes";
+ import { IconHelp, IconRoute, IconSettings } from "@tabler/icons-react";
++import { useEffect, useRef } from "react";
+ import { Link, useNavigate } from "react-router-dom";
+ 
+ // -- Types --------------------------------------------------------------------
+@@ -20,6 +21,7 @@ interface AppHeaderActions {
+ 
+ interface AppHeaderProps extends AppHeaderActions {
+   screen: AppScreen;
++  editorCover?: string;
+ }
+ 
+ type BrowseScreen = Exclude<AppScreen, "editor">;
+@@ -34,16 +36,17 @@ const BROWSE_TABS = [
+ const BROWSE_PATHS: Record<BrowseScreen, string> = { library: LIBRARY_PATH, unison: UNISON_PATH };
+ 
+ const BROWSE_NAV_ATTRIBUTES = { "aria-label": "Projects and Unison" };
++const DESKTOP = import.meta.env.VITE_COMPOSER_DESKTOP === "1";
+ 
+ // -- Sub-components -------------------------------------------------------------
+ 
+-const EditorBrand: React.FC = () => (
++const EditorBrand: React.FC<{ cover?: string }> = ({ cover }) => (
+   <div className="flex items-center gap-3 min-w-0">
+     <h1 className="shrink-0">
+       <img src="/logo.svg" alt="Composer Logo" className="block size-6" />
+       <span className="sr-only">Composer</span>
+     </h1>
+-    <ProjectBreadcrumb />
++    <ProjectBreadcrumb cover={cover} />
+   </div>
+ );
+ 
+@@ -74,11 +77,22 @@ const BrowseSwitcher: React.FC<{ screen: BrowseScreen }> = ({ screen }) => {
+ 
+ // -- Component ----------------------------------------------------------------
+ 
+-const AppHeader: React.FC<AppHeaderProps> = ({ screen, onSettingsOpen, onHelpOpen, onTourStart }) => {
++const AppHeader: React.FC<AppHeaderProps> = ({ screen, editorCover, onSettingsOpen, onHelpOpen, onTourStart }) => {
+   const unison = useUnisonFeatures().enabled;
++  const windowControls = useRef<HTMLDivElement>(null);
++  useEffect(() => {
++    if (!DESKTOP || !windowControls.current) return;
++    const eventName = "composer-desktop:window-controls";
++    window.dispatchEvent(new CustomEvent(eventName, { detail: windowControls.current }));
++    return () => { window.dispatchEvent(new CustomEvent(eventName)); };
++  }, []);
++
+   return (
+-    <header className="grid grid-cols-[1fr_auto_1fr] items-center gap-4 h-14 shrink-0 pl-4 pr-3 select-none">
+-      {screen === "editor" ? <EditorBrand /> : <LibraryBrand />}
++    <header
++      data-desktop-header={DESKTOP ? screen : undefined}
++      className="grid grid-cols-[1fr_auto_1fr] items-center gap-4 h-14 shrink-0 pl-4 pr-3 select-none"
++    >
++      {screen === "editor" ? <EditorBrand cover={editorCover} /> : <LibraryBrand />}
+       {screen === "editor" ? <TabBar /> : unison ? <BrowseSwitcher screen={screen} /> : <span />}
+       <div className="flex items-center justify-end gap-1 min-w-0">
+         <ThemeMenu />
+@@ -109,6 +123,7 @@ const AppHeader: React.FC<AppHeaderProps> = ({ screen, onSettingsOpen, onHelpOpe
+             <HeaderAccount />
+           </>
+         )}
++        {DESKTOP && <div className="desktop-window-slot" ref={windowControls} />}
+       </div>
+     </header>
+   );
+diff --git a/src/ui/desktop-presence.tsx b/src/ui/desktop-presence.tsx
+new file mode 100644
+index 0000000..a925ce9
+--- /dev/null
++++ b/src/ui/desktop-presence.tsx
+@@ -0,0 +1,148 @@
++import { exportProgress } from "@braccato/insync/line-export";
++import { useEffect, useState } from "react";
++import { projectAudioSource } from "@/audio/project-audio-source";
++import { artistCredit } from "@/domain/project/display-title";
++import { useMusicBrainzMatch } from "@/hooks/useMusicBrainzMatch";
++import { useAudioStore } from "@/stores/audio";
++import { useProjectStore } from "@/stores/project";
++import { useSettingsStore } from "@/stores/settings";
++import type { AppScreen } from "@/utils/app-routes";
++import { normalizeIsrc } from "@/utils/isrc";
++import { releaseGroupCoverUrl } from "@/views/export/musicbrainz/musicbrainz-links";
++
++interface PresencePreferences {
++  enabled: boolean;
++  showSongTitle: boolean;
++  showArtwork: boolean;
++  showArtist: boolean;
++  showAlbum: boolean;
++  showProgress: boolean;
++}
++
++const normalizeName = (value: string) => value.trim().normalize("NFKC").toLowerCase();
++
++function useLoadedCover(url?: string): string | undefined {
++  const [loaded, setLoaded] = useState<string>();
++  useEffect(() => {
++    if (!url) return;
++    const image = new Image();
++    image.referrerPolicy = "no-referrer";
++    image.onload = () => setLoaded(url);
++    image.src = url;
++    return () => { image.onload = null; };
++  }, [url]);
++  return loaded === url ? url : undefined;
++}
++
++function usePresenceArtwork(enabled: boolean, projectCover?: string) {
++  const metadata = useProjectStore((state) => state.metadata);
++  const videoId = useAudioStore((state) => {
++    const audio = projectAudioSource(state);
++    return audio?.kind === "youtube" ? audio.videoId : undefined;
++  });
++  const match = useMusicBrainzMatch(null, true, enabled);
++  const details = enabled && match.status === "found" ? match.details : null;
++  const isrc = normalizeIsrc(metadata.isrc ?? "");
++  const album = metadata.album?.trim();
++  const matchingAlbum = !!album && [details?.album, details?.releaseTitle].some(
++    (name) => name && normalizeName(name) === normalizeName(album),
++  );
++  const matchingArtist = metadata.artists.some((artist) =>
++    details?.artists.some((name) => normalizeName(name) === normalizeName(artist)),
++  );
++  const sameRecording = details && (
++    (isrc && details.isrcs.some((value) => normalizeIsrc(value) === isrc)) ||
++    (normalizeName(metadata.title) === normalizeName(details.title) && (matchingArtist || matchingAlbum))
++  );
++  const matchedRelease = sameRecording && (!album || matchingAlbum) ? details : undefined;
++  const release = matchedRelease?.coverReleaseGroupId;
++  const cover = release ? releaseGroupCoverUrl(release) : undefined;
++  const thumbnail = enabled && videoId && /^[\w-]{11}$/.test(videoId)
++    ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : undefined;
++  const loadedProjectCover = useLoadedCover(enabled ? projectCover : undefined);
++  const loadedMusicBrainzCover = useLoadedCover(cover);
++
++  return {
++    artwork: loadedProjectCover ?? loadedMusicBrainzCover ?? thumbnail,
++    matchedAlbum: matchedRelease?.album ?? matchedRelease?.releaseTitle,
++    artworkMetadata: metadata,
++  };
++}
++
++interface DesktopPresenceProps {
++  screen: AppScreen;
++  projectCover?: string;
++}
++
++const PresenceReporter: React.FC<DesktopPresenceProps & { preferences: PresencePreferences }> = ({ screen, projectCover, preferences }) => {
++  const isEditor = screen === "editor";
++  const { showSongTitle, showArtwork, showArtist, showAlbum, showProgress } = preferences;
++  const { artwork, matchedAlbum, artworkMetadata } = usePresenceArtwork(isEditor && showSongTitle && showArtwork, projectCover);
++  const sourceTitle = useAudioStore((state) => {
++    if (!isEditor || !showSongTitle) return undefined;
++    const audio = projectAudioSource(state);
++    if (audio?.kind === "file") return audio.name.replace(/\.[^.]+$/, "");
++    if (audio?.kind === "youtube" && audio.details?.title !== audio.videoId) return audio.details?.title;
++  });
++  const splitCharacter = useSettingsStore((state) => showProgress ? state.splitCharacter : "");
++
++  useEffect(() => {
++    const publish = () => {
++      const { activeTab, metadata, lines } = useProjectStore.getState();
++      const progress = isEditor && showProgress ? exportProgress(lines, splitCharacter) : undefined;
++      const title = isEditor && showSongTitle ? metadata.title.trim() || sourceTitle : undefined;
++      const matchesArtwork = metadata === artworkMetadata;
++      const album = title && (showAlbum || showArtwork)
++        ? metadata.album?.trim() || (matchesArtwork ? matchedAlbum : undefined) : undefined;
++      window.dispatchEvent(new CustomEvent("composer-desktop:presence", {
++        detail: {
++          area: isEditor ? activeTab : screen,
++          title,
++          artist: title && showArtist ? artistCredit(metadata.artists) : undefined,
++          album,
++          artwork: title && matchesArtwork ? artwork : undefined,
++          lineCount: progress?.total,
++          syncedLines: progress?.done,
++        },
++      }));
++    };
++    publish();
++    if (!isEditor) return;
++    let timer: ReturnType<typeof setTimeout> | undefined;
++    const unsubscribe = useProjectStore.subscribe((current, previous) => {
++      if (timer === undefined && (
++          current.projectSession !== previous.projectSession || current.activeTab !== previous.activeTab ||
++          (showSongTitle && current.metadata.title !== previous.metadata.title) ||
++          (showArtist && current.metadata.artists !== previous.metadata.artists) ||
++          ((showAlbum || showArtwork) && current.metadata.album !== previous.metadata.album) ||
++          (showProgress && current.lines !== previous.lines))) {
++        timer = setTimeout(() => {
++          timer = undefined;
++          publish();
++        }, 200);
++      }
++    });
++    return () => {
++      unsubscribe();
++      clearTimeout(timer);
++    };
++  }, [artwork, artworkMetadata, isEditor, matchedAlbum, screen, showAlbum, showArtist, showArtwork, showProgress, showSongTitle,
++    sourceTitle, splitCharacter]);
++  return null;
++};
++
++const DesktopPresence: React.FC<DesktopPresenceProps> = ({ screen, projectCover }) => {
++  const [preferences, setPreferences] = useState<PresencePreferences>();
++  useEffect(() => {
++    const receive = (event: Event) => {
++      if (event instanceof CustomEvent) setPreferences(event.detail);
++    };
++    window.addEventListener("composer-desktop:presence-preferences", receive);
++    window.dispatchEvent(new Event("composer-desktop:request-presence-preferences"));
++    return () => window.removeEventListener("composer-desktop:presence-preferences", receive);
++  }, []);
++  return preferences?.enabled
++    ? <PresenceReporter screen={screen} projectCover={projectCover} preferences={preferences} /> : null;
++};
++
++export { DesktopPresence };
+diff --git a/src/ui/projects/project-breadcrumb.tsx b/src/ui/projects/project-breadcrumb.tsx
+index 027152c..b60e162 100644
+--- a/src/ui/projects/project-breadcrumb.tsx
++++ b/src/ui/projects/project-breadcrumb.tsx
+@@ -18,9 +18,8 @@ const SWITCHER_SHORTCUT_ID = "global.openProjectSwitcher";
+ 
+ // -- Component ----------------------------------------------------------------
+ 
+-const ProjectBreadcrumb: React.FC = () => {
++const ProjectBreadcrumb: React.FC<{ cover?: string }> = ({ cover }) => {
+   const title = useProjectStore((state) => state.metadata.title);
+-  const thumbnail = useProjectStore((state) => state.metadata.thumbnailDataUrl);
+   const artists = useProjectStore((state) => state.metadata.artists);
+   const isOpen = useUIStore((state) => state.projectSwitcherOpen);
+   const setOpen = useUIStore((state) => state.setProjectSwitcherOpen);
+@@ -47,7 +46,7 @@ const ProjectBreadcrumb: React.FC = () => {
+               title={switchTitle}
+               className="group gap-2.5 h-10 max-w-[380px] min-w-0 pl-[5px] pr-3 py-0 rounded-xl text-composer-text hover:text-composer-text aria-expanded:bg-(--layer-1)"
+             >
+-              <ProjectArt src={thumbnail} size="sm" />
++              <ProjectArt src={cover} size="sm" />
+               <span className="flex flex-col min-w-0 leading-[1.15] text-left">
+                 <span className="flex items-center gap-1.5 min-w-0 text-sm font-bold">
+                   <span className="truncate">{shownTitle}</span>
+diff --git a/src/ui/tab-bar.tsx b/src/ui/tab-bar.tsx
+index 7f2a44a..15e0cd5 100644
+--- a/src/ui/tab-bar.tsx
++++ b/src/ui/tab-bar.tsx
+@@ -118,6 +118,7 @@ const TabBar: React.FC = () => {
+             </span>
+             {showHints && (
+               <span
++                data-desktop-tab-shortcut=""
+                 className={cn(
+                   "max-[1279px]:hidden",
+                   isActive ? "text-composer-accent-text" : "text-composer-text-faint",
+diff --git a/vite.config.ts b/vite.config.ts
+index 99b6408..a191639 100644
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -41,7 +41,7 @@ export default defineConfig({
+   server: { host: "127.0.0.1" },
+   preview: { host: "127.0.0.1" },
+   build: {
+-    sourcemap: true,
++    sourcemap: process.env.VITE_COMPOSER_DESKTOP !== "1",
+     rollupOptions: {
+       input: {
+         app: resolve(__dirname, "index.html"),

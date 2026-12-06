@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <ApplicationIcon>Composer.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AssemblyName>BetterLyricsComposer</AssemblyName>
+    <Product>Better Lyrics Composer for Windows</Product>
+    <Version>1.0.0</Version>
+    <ComposerWebOutput>$(MSBuildThisFileDirectory)../../.cache/web</ComposerWebOutput>
+    <ComposerBuildScript>$(MSBuildThisFileDirectory)../../scripts/Build-Web.ps1</ComposerBuildScript>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../DiscordRpc/DiscordRpc.csproj" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+    <Content Include="DesktopLaunch.js" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Resource Include="Composer.ico" />
+    <Content Include="../../upstream/DiscordRichPresence-LICENSE.txt" Link="DiscordRichPresence-LICENSE.txt"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <UpToDateCheckInput Include="$(MSBuildThisFileDirectory)../../upstream/composer.json;$(MSBuildThisFileDirectory)../../upstream/desktop.patch;$(MSBuildThisFileDirectory)../../scripts/Build-Web.ps1;$(MSBuildThisFileDirectory)../../scripts/Get-ComposerFonts.ps1" />
+  </ItemGroup>
+
+  <Target Name="PrepareComposerWeb" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec Command="pwsh -NoProfile -File &quot;$(ComposerBuildScript)&quot;" Condition="'$(SkipComposerWebBuild)' != 'true'" />
+    <ItemGroup>
+      <ComposerAsset Include="$(ComposerWebOutput)/**/*" Exclude="$(ComposerWebOutput)/.vite/**/*" />
+      <ComposerAsset Update="@(ComposerAsset)">
+        <Link>web\%(ComposerAsset.RecursiveDir)%(ComposerAsset.Filename)%(ComposerAsset.Extension)</Link>
+      </ComposerAsset>
+      <Content Include="@(ComposerAsset)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+</Project>

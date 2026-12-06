@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <AssemblyName>DiscordRPC</AssemblyName>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <DiscordRpcRoot>$(MSBuildThisFileDirectory)../../.cache/discord-rpc-csharp/DiscordRPC</DiscordRpcRoot>
+    <DiscordRpcFetch>$(MSBuildThisFileDirectory)../../scripts/Get-DiscordRpcSource.ps1</DiscordRpcFetch>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+    <UpToDateCheckInput Include="$(DiscordRpcFetch)" />
+  </ItemGroup>
+  <Target Name="PrepareDiscordRpc" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec Command="pwsh -NoProfile -File &quot;$(DiscordRpcFetch)&quot;" />
+    <ItemGroup>
+      <Compile Include="$(DiscordRpcRoot)/**/*.cs" Exclude="$(DiscordRpcRoot)/obj/**/*.cs;$(DiscordRpcRoot)/bin/**/*.cs" />
+    </ItemGroup>
+  </Target>
+</Project>

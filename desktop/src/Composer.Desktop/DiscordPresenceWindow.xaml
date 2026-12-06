@@ -1,0 +1,33 @@
+<Window x:Class="Composer.Desktop.DiscordPresenceWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Discord Rich Presence" Width="440" SizeToContent="Height"
+        ResizeMode="NoResize" WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+    <StackPanel Margin="22">
+        <TextBlock Text="Show Better Lyrics Composer in your Discord activity." TextWrapping="Wrap" />
+        <CheckBox x:Name="PresenceEnabled" Content="Enable Discord Rich Presence" Margin="0,16,0,8" />
+        <StackPanel IsEnabled="{Binding IsChecked, ElementName=PresenceEnabled}">
+            <CheckBox x:Name="ShareTitle" Content="Include the current song title" Margin="0,0,0,8" />
+            <CheckBox x:Name="ShareArtwork" Content="Show album artwork when available" Margin="0,0,0,12"
+                      IsEnabled="{Binding IsChecked, ElementName=ShareTitle}" />
+            <Label Content="_Extra line" Target="{Binding ElementName=SecondaryLine}" Padding="0,4" />
+            <ComboBox x:Name="SecondaryLine" Padding="4" SelectedValuePath="Tag">
+                <ComboBoxItem Content="Current activity" Tag="Activity" />
+                <ComboBoxItem Content="Lyric line count" Tag="LineCount" />
+                <ComboBoxItem Content="Sync progress" Tag="SyncProgress" />
+                <ComboBoxItem Content="Activity and sync progress" Tag="ActivityAndProgress" />
+                <ComboBoxItem Content="Song artist (when song sharing is on)" Tag="Artist" />
+                <ComboBoxItem Content="Album name (when song sharing is on)" Tag="Album" />
+                <ComboBoxItem Content="Hide the extra line" Tag="Hidden" />
+            </ComboBox>
+            <Label Content="_Discord Application ID" Target="{Binding ElementName=ApplicationId}" Padding="0,4" Margin="0,10,0,0" />
+            <TextBox x:Name="ApplicationId" MaxLength="20" Padding="4" />
+        </StackPanel>
+        <TextBlock x:Name="ValidationMessage" Foreground="{DynamicResource {x:Static SystemColors.HotTrackBrushKey}}"
+                   Margin="0,6,0,0" TextWrapping="Wrap" />
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+            <Button Content="Save" Width="78" IsDefault="True" Click="SaveSettings" />
+            <Button Content="Cancel" Width="78" IsCancel="True" Margin="8,0,0,0" />
+        </StackPanel>
+    </StackPanel>
+</Window>

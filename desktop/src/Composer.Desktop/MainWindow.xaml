@@ -1,0 +1,14 @@
+<Window x:Class="Composer.Desktop.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        xmlns:wv="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
+        Title="Better Lyrics Composer" Icon="Composer.ico" Width="1280" Height="820"
+        MinWidth="480" MinHeight="360" Background="#1a1a1c">
+    <shell:WindowChrome.WindowChrome>
+        <shell:WindowChrome CaptionHeight="0" GlassFrameThickness="0" CornerRadius="20" UseAeroCaptionButtons="False" />
+    </shell:WindowChrome.WindowChrome>
+    <Grid x:Name="ClientArea" UseLayoutRounding="True">
+        <wv:WebView2 x:Name="Editor" DefaultBackgroundColor="#1a1a1c" />
+    </Grid>
+</Window>

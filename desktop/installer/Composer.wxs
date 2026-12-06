@@ -1,0 +1,37 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Better Lyrics Composer for Windows" Manufacturer="Composer Desktop"
+           Version="$(var.Version)" Scope="perUser" UpgradeCode="6EFE006B-BDBE-4C23-A9B0-AD40ABF75658">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Composer is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="ComposerIcon" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="ComposerIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/OMGNOWAY/Better-Lyrics-Desktop-app" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="Better Lyrics Composer" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ComposerMenu" Name="Better Lyrics Composer" />
+    </StandardDirectory>
+
+    <Feature Id="Composer" Title="Better Lyrics Composer" Level="1">
+      <Files Directory="INSTALLFOLDER" Include="$(var.PublishDir)\**" />
+      <Component Directory="ComposerMenu" Id="ComposerShortcut">
+        <Shortcut Id="StartComposer" Name="Better Lyrics Composer" Target="[INSTALLFOLDER]BetterLyricsComposer.exe"
+                  WorkingDirectory="INSTALLFOLDER" Icon="ComposerIcon" />
+        <RemoveFolder Id="RemoveComposerMenu" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\ComposerDesktop" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Directory="INSTALLFOLDER" Id="ComposerAssociation">
+        <RegistryValue Root="HKCU" Key="Software\Classes\BetterLyricsComposer.Project" Type="string"
+                       Value="Better Lyrics Composer project" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\BetterLyricsComposer.Project\DefaultIcon" Type="string"
+                       Value="[INSTALLFOLDER]BetterLyricsComposer.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\BetterLyricsComposer.Project\shell\open\command" Type="string"
+                       Value="&quot;[INSTALLFOLDER]BetterLyricsComposer.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.composer\OpenWithProgids" Name="BetterLyricsComposer.Project"
+                       Type="string" Value="" />
+      </Component>
+    </Feature>
+  </Package>
+</Wix>

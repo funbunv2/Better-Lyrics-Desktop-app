@@ -1,0 +1,119 @@
+(() => {
+  const bridge = window.chrome?.webview;
+  if (window !== window.top || location.origin !== "http://localhost:4173" || !bridge) return;
+
+  let consumer;
+  let presencePreferences = { enabled: false };
+
+  // Prevent Windows from receiving a shortcut to Composer's internal pages.
+  document.addEventListener("dragstart", (event) => {
+    if (!(event.target instanceof Element)) return;
+    const link = event.target.closest("a[href]");
+    const host = link instanceof HTMLAnchorElement ? link.hostname : "";
+    if (event.target.closest("[data-desktop-header] :is(a, img)") || host === "localhost" || host === "127.0.0.1") {
+      event.preventDefault();
+    }
+  }, { capture: true });
+
+  const controls = document.createElement("div");
+  controls.className = "desktop-window-buttons";
+  controls.setAttribute("role", "group");
+  controls.setAttribute("aria-label", "Window controls");
+  controls.innerHTML = `
+    <button type="button" data-command="minimize" aria-label="Minimize" title="Minimize">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9"/></svg>
+    </button>
+    <button type="button" data-command="maximize-or-restore" aria-label="Maximize" title="Maximize">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg>
+      <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="5.5" width="7.5" height="7.5" rx="1.25"/><path d="M5.5 5.5v-1.25A1.25 1.25 0 0 1 6.75 3h5A1.25 1.25 0 0 1 13 4.25v5a1.25 1.25 0 0 1-1.25 1.25H10.5"/></svg>
+    </button>
+    <button type="button" data-command="close" aria-label="Close" title="Close">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg>
+    </button>`;
+  controls.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-command]");
+    if (button) bridge.postMessage({ kind: "window-command", command: button.dataset.command });
+  });
+  const maximize = controls.querySelector('[data-command="maximize-or-restore"]');
+  const fallback = document.createElement("div");
+  fallback.className = "desktop-window-bar";
+  fallback.append(controls);
+  document.addEventListener("DOMContentLoaded", () => {
+    document.body.prepend(fallback);
+    bridge.postMessage({ kind: "window-controls-ready" });
+  }, { once: true });
+  window.addEventListener("composer-desktop:window-controls", (event) => {
+    if (event.detail instanceof HTMLElement) {
+      event.detail.append(controls);
+      fallback.hidden = true;
+    } else {
+      fallback.append(controls);
+      fallback.hidden = false;
+    }
+  });
+
+  function sendPresencePreferences() {
+    window.dispatchEvent(new CustomEvent("composer-desktop:presence-preferences", { detail: presencePreferences }));
+  }
+
+  window.addEventListener("composer-desktop:request-presence-preferences", sendPresencePreferences);
+  window.addEventListener("composer-desktop:presence", (event) => {
+    if (!presencePreferences.enabled || !event.detail) return;
+    const { area, title, artist, artwork, album, lineCount, syncedLines } = event.detail;
+    const { showSongTitle, showArtist, showArtwork, showAlbum, showProgress } = presencePreferences;
+    bridge.postMessage({
+      kind: "presence-state", area,
+      title: showSongTitle ? title : undefined,
+      artist: showSongTitle && showArtist ? artist : undefined,
+      artwork: showSongTitle && showArtwork ? artwork : undefined,
+      album: showSongTitle && (showAlbum || showArtwork) ? album : undefined,
+      lineCount: showProgress ? lineCount : undefined,
+      syncedLines: showProgress ? syncedLines : undefined,
+    });
+  });
+  Object.defineProperty(window, "launchQueue", {
+    value: {
+      setConsumer(next) {
+        consumer = next;
+        bridge.postMessage({ kind: "ready" });
+      },
+    },
+  });
+
+  bridge.addEventListener("message", (event) => {
+    const { kind, id } = event.data ?? {};
+    if (kind === "window-state") {
+      const label = event.data.maximized ? "Restore" : "Maximize";
+      maximize.toggleAttribute("data-maximized", event.data.maximized);
+      maximize.setAttribute("aria-label", label);
+      maximize.title = label;
+    }
+    if (kind === "open-files" && consumer) {
+      consumer({ files: Array.from(event.additionalObjects ?? []) });
+    }
+    if (kind === "prepare-close") {
+      window.dispatchEvent(new CustomEvent("composer-desktop:prepare-close", {
+        detail: (saved) => bridge.postMessage({ kind: "close-result", id, saved }),
+      }));
+    }
+    if (kind === "presence-preferences") {
+      const { enabled, showSongTitle, showArtist, showArtwork, showAlbum, showProgress } = event.data;
+      presencePreferences = {
+        enabled: enabled === true,
+        showSongTitle: showSongTitle === true,
+        showArtist: showArtist === true,
+        showArtwork: showArtwork === true,
+        showAlbum: showAlbum === true,
+        showProgress: showProgress === true,
+      };
+      sendPresencePreferences();
+    }
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.defaultPrevented || !event.ctrlKey || event.shiftKey || event.altKey || event.metaKey ||
+        event.key.toLowerCase() !== "o") return;
+    event.preventDefault();
+    if (!event.repeat) bridge.postMessage({ kind: "open-dialog" });
+  });
+})();
