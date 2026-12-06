@@ -50,7 +50,7 @@ public partial class MainWindow : Window
             if (!File.Exists(Path.Combine(webDirectory, "index.html")))
                 throw new FileNotFoundException("The bundled Composer editor is missing. Rebuild or reinstall the app.");
 
-            localServer = await new LocalWebContent(webDirectory).StartAsync();
+            localServer = await new LocalWebContent(webDirectory, () => desktopPreferences.NativeModelInference).StartAsync();
 
             var data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Better Lyrics Composer", "WebView2");

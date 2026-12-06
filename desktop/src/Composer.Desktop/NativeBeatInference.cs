@@ -1,0 +1,212 @@
+using System.Buffers.Binary;
+using System.Text.Json;
+using Microsoft.AspNetCore.Http;
+using Microsoft.ML.OnnxRuntime;
+using Microsoft.ML.OnnxRuntime.Tensors;
+
+namespace Composer.Desktop;
+
+// Runs model graphs using native ONNX Runtime and DirectML, independent of the WebView's GPU process.
+// Every session is bounded and released explicitly or by idle cleanup after a cancelled worker.
+internal sealed class NativeModelInference : IDisposable
+{
+    internal const int MaxModelBytes = 512 * 1024 * 1024;
+    private const int MaxTensorBytes = 256 * 1024 * 1024;
+    private const int MaxHeader = 65536;
+    private const int MaxSessions = 20;
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private sealed record TensorMeta(string Name, int[] Dims, string Type, int Bytes);
+    private sealed record Entry(InferenceSession Session, long ModelBytes) { public DateTime LastUse = DateTime.UtcNow; }
+    private readonly Func<bool> enabled;
+    private readonly SemaphoreSlim gate = new(1, 1);
+    private readonly Dictionary<string, Entry> sessions = new();
+    private readonly System.Threading.Timer cleanup;
+    private bool disposed;
+
+    public NativeModelInference(Func<bool> enabled)
+    {
+        this.enabled = enabled;
+        cleanup = new System.Threading.Timer(_ =>
+        {
+            if (!gate.Wait(0)) return;
+            try
+            {
+                foreach (var id in sessions.Where(x => !enabled() || DateTime.UtcNow - x.Value.LastUse > TimeSpan.FromMinutes(5)).Select(x => x.Key).ToArray())
+                    Release(id);
+            }
+            finally { gate.Release(); }
+        }, null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
+    }
+
+    public async Task HandleAsync(HttpContext context)
+    {
+        var request = context.Request;
+        context.Response.Headers.CacheControl = "no-store";
+        if (request.Headers["Sec-Fetch-Site"] != "same-origin" || request.Headers["X-Composer-Native"] != "1"
+            || (request.Headers.TryGetValue("Origin", out var origin) && origin != LocalWebContent.EditorUri.GetLeftPart(UriPartial.Authority)))
+        {
+            context.Response.StatusCode = 403;
+            return;
+        }
+        var route = request.Path.Value!.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (route.Length == 3 && route[2] == "enabled" && HttpMethods.IsGet(request.Method))
+        {
+            context.Response.StatusCode = enabled() && !disposed ? 204 : 404;
+            return;
+        }
+        if (!HttpMethods.IsPost(request.Method) || route.Length < 3 || route.Length > 4)
+        {
+            context.Response.StatusCode = 404;
+            return;
+        }
+        await gate.WaitAsync(context.RequestAborted);
+        string? opened = null;
+        try
+        {
+            if (disposed) { context.Response.StatusCode = 503; return; }
+            if (route.Length == 4 && route[2] == "close")
+            {
+                Release(route[3]);
+                context.Response.StatusCode = 204;
+                return;
+            }
+            if (!enabled()) { context.Response.StatusCode = 404; return; }
+            if (route.Length == 3 && route[2] == "open")
+            {
+                if (sessions.Count >= MaxSessions || sessions.Values.Sum(x => x.ModelBytes) >= 1024L * 1024 * 1024)
+                { context.Response.StatusCode = 409; return; }
+                var model = await ReadBody(request, MaxModelBytes, context.RequestAborted);
+                if (sessions.Values.Sum(x => x.ModelBytes) + model.LongLength > 1024L * 1024 * 1024)
+                { context.Response.StatusCode = 409; return; }
+                using var options = new SessionOptions
+                {
+                    EnableMemoryPattern = false,
+                    ExecutionMode = ExecutionMode.ORT_SEQUENTIAL,
+                    GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
+                };
+                options.AppendExecutionProvider_DML(0);
+                var session = new InferenceSession(model, options);
+                opened = Guid.NewGuid().ToString("N");
+                sessions.Add(opened, new Entry(session, model.LongLength));
+                context.RequestAborted.ThrowIfCancellationRequested();
+                await context.Response.WriteAsJsonAsync(new { id = opened, inputNames = session.InputNames, outputNames = session.OutputNames }, cancellationToken: context.RequestAborted);
+                opened = null;
+                return;
+            }
+            if (route.Length == 4 && route[2] == "run" && sessions.TryGetValue(route[3], out var entry))
+            {
+                var bytes = await ReadBody(request, MaxTensorBytes, context.RequestAborted);
+                var input = ReadTensors(bytes, entry.Session);
+                using var outputs = entry.Session.Run(input);
+                entry.LastUse = DateTime.UtcNow;
+                var tensors = new List<(TensorMeta Meta, float[] Data)>();
+                long total = 0;
+                foreach (var output in outputs)
+                {
+                    var tensor = output.AsTensor<float>();
+                    var count = tensor.Length;
+                    total += count * sizeof(float);
+                    if (total > MaxTensorBytes) throw new InvalidDataException("Native output exceeds limit");
+                    tensors.Add((new TensorMeta(output.Name, tensor.Dimensions.ToArray(), "float32", checked((int)(count * sizeof(float)))), tensor.ToArray()));
+                }
+                var header = JsonSerializer.SerializeToUtf8Bytes(tensors.Select(x => x.Meta), Json);
+                if (header.Length > MaxHeader) throw new InvalidDataException("Native header exceeds limit");
+                var prefix = new byte[4];
+                BinaryPrimitives.WriteInt32LittleEndian(prefix, header.Length);
+                context.Response.ContentType = "application/octet-stream";
+                context.Response.ContentLength = 4 + header.Length + total;
+                await context.Response.Body.WriteAsync(prefix, context.RequestAborted);
+                await context.Response.Body.WriteAsync(header, context.RequestAborted);
+                foreach (var (meta, data) in tensors)
+                {
+                    var buffer = new byte[meta.Bytes];
+                    Buffer.BlockCopy(data, 0, buffer, 0, meta.Bytes);
+                    await context.Response.Body.WriteAsync(buffer, context.RequestAborted);
+                }
+                return;
+            }
+            context.Response.StatusCode = 404;
+        }
+        catch (Exception error)
+        {
+            if (opened is not null) Release(opened);
+            if (route.Length == 4 && route[2] == "run") Release(route[3]);
+            System.Diagnostics.Trace.TraceWarning("Native model inference unavailable: {0}", error.Message);
+            if (!context.Response.HasStarted) context.Response.StatusCode = 503;
+            else context.Abort();
+        }
+        finally { gate.Release(); }
+    }
+
+    private static List<NamedOnnxValue> ReadTensors(byte[] packet, InferenceSession session)
+    {
+        if (packet.Length < 4) throw new InvalidDataException("Missing tensor header");
+        var headerLength = BinaryPrimitives.ReadInt32LittleEndian(packet);
+        if (headerLength <= 0 || headerLength > MaxHeader || headerLength > packet.Length - 4)
+            throw new InvalidDataException("Invalid tensor header");
+        var meta = JsonSerializer.Deserialize<TensorMeta[]>(packet.AsSpan(4, headerLength), Json) ?? throw new InvalidDataException("Missing tensors");
+        if (meta.Length > 32) throw new InvalidDataException("Too many tensors");
+        var offset = 4 + headerLength;
+        var result = new List<NamedOnnxValue>();
+        var names = new HashSet<string>();
+        foreach (var item in meta)
+        {
+            if (!names.Add(item.Name) || !session.InputMetadata.TryGetValue(item.Name, out var expected) ||
+                item.Dims is null || item.Dims.Length > 12 || item.Dims.Any(x => x < 0) || item.Bytes < 0 || item.Bytes > packet.Length - offset)
+                throw new InvalidDataException("Invalid input tensor");
+            long count = 1;
+            foreach (var dim in item.Dims) count = checked(count * dim);
+            if (item.Type == "float32" && expected.ElementType == typeof(float) && count * 4 == item.Bytes)
+            {
+                var values = new float[checked((int)count)];
+                Buffer.BlockCopy(packet, offset, values, 0, item.Bytes);
+                result.Add(NamedOnnxValue.CreateFromTensor(item.Name, new DenseTensor<float>(values, item.Dims)));
+            }
+            else if (item.Type == "int64" && expected.ElementType == typeof(long) && count * 8 == item.Bytes)
+            {
+                var values = new long[checked((int)count)];
+                Buffer.BlockCopy(packet, offset, values, 0, item.Bytes);
+                result.Add(NamedOnnxValue.CreateFromTensor(item.Name, new DenseTensor<long>(values, item.Dims)));
+            }
+            else throw new InvalidDataException("Unsupported tensor type or size");
+            offset += item.Bytes;
+        }
+        if (offset != packet.Length) throw new InvalidDataException("Unexpected tensor data");
+        return result;
+    }
+
+    private static async Task<byte[]> ReadBody(HttpRequest request, int limit, CancellationToken token)
+    {
+        if (request.ContentLength is long length)
+        {
+            if (length <= 0 || length > limit) throw new InvalidDataException("Native request exceeds limit");
+            var bytes = new byte[checked((int)length)];
+            await request.Body.ReadExactlyAsync(bytes, token);
+            return bytes;
+        }
+        using var output = new MemoryStream();
+        var buffer = new byte[65536];
+        int read;
+        while ((read = await request.Body.ReadAsync(buffer.AsMemory(), token)) > 0)
+        {
+            if (output.Length + read > limit) throw new InvalidDataException("Native request exceeds limit");
+            output.Write(buffer, 0, read);
+        }
+        return output.ToArray();
+    }
+
+    private void Release(string id)
+    {
+        if (!sessions.Remove(id, out var entry)) return;
+        try { entry.Session.Dispose(); }
+        catch (Exception error) { System.Diagnostics.Trace.TraceWarning("Native model release: {0}", error.Message); }
+    }
+
+    public void Dispose()
+    {
+        cleanup.Dispose();
+        gate.Wait();
+        try { disposed = true; foreach (var id in sessions.Keys.ToArray()) Release(id); }
+        finally { gate.Release(); }
+    }
+}
