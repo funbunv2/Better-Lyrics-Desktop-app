@@ -10,6 +10,7 @@
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="INSTALLFOLDER" Name="Better Lyrics Composer" />
     </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder" />
     <StandardDirectory Id="ProgramMenuFolder">
       <Directory Id="ComposerMenu" Name="Better Lyrics Composer" />
     </StandardDirectory>
@@ -21,6 +22,7 @@
                   WorkingDirectory="INSTALLFOLDER" Icon="ComposerIcon" />
         <RemoveFolder Id="RemoveComposerMenu" On="uninstall" />
         <RegistryValue Root="HKCU" Key="Software\ComposerDesktop" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\ComposerDesktop" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" />
       </Component>
       <Component Directory="INSTALLFOLDER" Id="ComposerAssociation">
         <RegistryValue Root="HKCU" Key="Software\Classes\BetterLyricsComposer.Project" Type="string"
@@ -31,6 +33,13 @@
                        Value="&quot;[INSTALLFOLDER]BetterLyricsComposer.exe&quot; &quot;%1&quot;" />
         <RegistryValue Root="HKCU" Key="Software\Classes\.composer\OpenWithProgids" Name="BetterLyricsComposer.Project"
                        Type="string" Value="" />
+      </Component>
+    </Feature>
+    <Feature Id="DesktopShortcut" Title="Desktop shortcut" Level="2">
+      <Component Directory="DesktopFolder" Id="ComposerDesktopShortcut">
+        <Shortcut Id="DesktopComposer" Name="Better Lyrics Composer" Target="[INSTALLFOLDER]BetterLyricsComposer.exe"
+                  WorkingDirectory="INSTALLFOLDER" Icon="ComposerIcon" />
+        <RegistryValue Root="HKCU" Key="Software\ComposerDesktop" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </Feature>
   </Package>

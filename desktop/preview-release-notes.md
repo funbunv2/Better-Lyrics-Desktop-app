@@ -1,7 +1,10 @@
-# Native model beta
+# Setup beta
 
-- Added an experimental native GPU option for vocal separation, auto-align, pitch and beat detection.
-- Uses DirectML with the existing processing engine as a fallback.
-- Fixed Windows builds failing when font services change or go offline.
+- Added a standalone Composer setup wizard instead of the standard Windows Installer popup.
+- Choose an install folder on a fresh installation, add a desktop shortcut and choose whether to open Composer when setup is finished.
+- Existing installations keep their current folder when upgrading.
+- Native model acceleration from the previous beta is still available in Settings.
 
-Enable the new option under Settings > General. This is a beta build. The native model option is off by default.
+Download the **Setup.exe** for the new installation experience. The MSI is still available for unattended installations and the in-app updater.
+
+This is a beta, not the latest stable release.

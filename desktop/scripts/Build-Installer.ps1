@@ -32,4 +32,12 @@ Copy-Item -LiteralPath (Join-Path $updaterOutput 'ComposerUpdater.exe') -Destina
 $installer = Join-Path $artifacts "BetterLyricsComposer-$Version-win-x64.msi"
 & $wix build (Join-Path $root 'installer/Composer.wxs') -arch x64 -o $installer `
     -d "PublishDir=$publish" -d "Version=$Version" -d "IconPath=$icon"
+$setupProject = Join-Path $root 'src/Composer.Setup/Composer.Setup.csproj'
+$setupOutput = Join-Path $artifacts "setup-$Version"
+$setupHash = Join-Path $artifacts "setup-$Version.sha256"
+(Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash | Set-Content -LiteralPath $setupHash -NoNewline
+dotnet publish $setupProject -c Release -r win-x64 --self-contained -o $setupOutput -p:Version=$Version "-p:SetupMsi=$installer" "-p:SetupHash=$setupHash"
+$setup = Join-Path $artifacts "BetterLyricsComposer-$Version-Setup.exe"
+Copy-Item -LiteralPath (Join-Path $setupOutput 'ComposerSetup.exe') -Destination $setup -Force
 Write-Host $installer
+Write-Host $setup

@@ -61,7 +61,7 @@ internal static class WindowsInstaller
     [DllImport("msi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern uint MsiEnableLogW(uint mode, string path, uint attributes);
 
-    public static uint Install(string package, string directory, string log, Action<double?> report)
+    public static uint Install(string package, string directory, string log, Action<double?> report, bool? desktopShortcut = null)
     {
         var progress = new InstallerProgress();
         var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -87,7 +87,10 @@ internal static class WindowsInstaller
             if (registered != 0) return registered;
             try
             {
-                return MsiInstallProductW(package, "REBOOT=ReallySuppress MSIRESTARTMANAGERCONTROL=Disable INSTALLFOLDER=\"" + directory.TrimEnd('\\') + "\"");
+                var properties = "REBOOT=ReallySuppress MSIRESTARTMANAGERCONTROL=Disable INSTALLFOLDER=\"" + directory.TrimEnd('\\') + "\"";
+                if (desktopShortcut is bool shortcut)
+                    properties += shortcut ? " ADDLOCAL=Composer,DesktopShortcut" : " ADDLOCAL=Composer";
+                return MsiInstallProductW(package, properties);
             }
             finally { MsiSetExternalUIRecord(null, 0, IntPtr.Zero, out _); GC.KeepAlive(handler); }
         }

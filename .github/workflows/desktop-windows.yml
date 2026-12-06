@@ -59,7 +59,7 @@ jobs:
           }
           Write-Host "Building release v$version"
           "version=$version" >> $env:GITHUB_OUTPUT
-      - name: Build Windows MSI
+      - name: Build Windows installer and setup
         shell: pwsh
         env:
           BUILD_VERSION: ${{ steps.version.outputs.version }}
@@ -92,6 +92,7 @@ jobs:
         with:
           name: BetterLyricsComposer-${{ steps.version.outputs.version }}-win-x64
           path: |
+            desktop/artifacts/BetterLyricsComposer-*-Setup.exe
             desktop/artifacts/BetterLyricsComposer-*-win-x64.msi
             desktop/artifacts/BetterLyricsComposer-*-composer-source.zip
           if-no-files-found: error
@@ -120,9 +121,11 @@ jobs:
           set -euo pipefail
           installer="release/BetterLyricsComposer-$VERSION-win-x64.msi"
           source="release/BetterLyricsComposer-$VERSION-composer-source.zip"
+          setup="release/BetterLyricsComposer-$VERSION-Setup.exe"
+          test -s "$setup"
           test -s "$installer"
           test -s "$source"
-          gh release create "$TAG" "$installer" "$source" --target "$TARGET_SHA" --title "Better Lyrics Desktop app $VERSION beta" --notes-file desktop/preview-release-notes.md --prerelease --latest=false
+          gh release create "$TAG" "$setup" "$installer" "$source" --target "$TARGET_SHA" --title "Better Lyrics Desktop app $VERSION beta" --notes-file desktop/preview-release-notes.md --prerelease --latest=false
 
   publish-existing-beta:
     if: github.ref == 'refs/heads/main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-beta-1.0.7]')
