@@ -611,7 +611,8 @@ diff --git a/src/ui/settings/desktop-settings.tsx b/src/ui/settings/desktop-sett
 new file mode 100644
 --- /dev/null
 +++ b/src/ui/settings/desktop-settings.tsx
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,81 @@
++import { VocalBenchmark } from "@/ui/settings/vocal-benchmark";
 +import { Button } from "@/ui/button";
 +import { SettingRowLayout } from "@/ui/settings/setting-row-layout";
 +import { useEffect, useState } from "react";
@@ -655,7 +656,8 @@ new file mode 100644
 +  }, [desktop]);
 +  if (!desktop) return null;
 +  const matches = desktopMatches(query);
-+  if (!matches.length) return null;
++  const benchmarkMatch = !query.trim() || /vocal|gpu|bench|test|separat|native|webgpu/i.test(query);
++  if (!matches.length && !benchmarkMatch) return null;
 +  return (
 +    <section className="border-b border-(--divider) pb-2 mb-2" aria-label="Windows desktop">
 +      <h3 className="pt-3 pb-1 text-xs font-semibold text-(--muted)">Windows desktop</h3>
@@ -685,6 +687,7 @@ new file mode 100644
 +          )}
 +        </SettingRowLayout>
 +      ))}
++      {benchmarkMatch && <VocalBenchmark enabled={state?.nativeModelInference ?? false}/>}
 +    </section>
 +  );
 +};
@@ -1668,7 +1671,7 @@ index f7d99d7..399311a 100644
 diff --git a/src/audio/ort-runtime.ts b/src/audio/ort-runtime.ts
 --- a/src/audio/ort-runtime.ts
 +++ b/src/audio/ort-runtime.ts
-@@ -1,132 +1,149 @@
+@@ -1,132 +1,150 @@
 -import { watchGpuDeviceErrors } from "@/audio/gpu-device-errors";
 -import { recordKernel } from "@/audio/separation/gpu-profile";
 -
@@ -1836,6 +1839,7 @@ diff --git a/src/audio/ort-runtime.ts b/src/audio/ort-runtime.ts
 +  release?(): Promise<void>;
 +  native?: boolean;
 +  nativeId?: string;
++  nativeProvider?: string;
 +}
 +
 +interface Ort {
@@ -2156,7 +2160,7 @@ diff --git a/src/audio/pitch/pitch-worker.ts b/src/audio/pitch/pitch-worker.ts
 diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separation/roformer/session-chain.ts
 --- a/src/audio/separation/roformer/session-chain.ts
 +++ b/src/audio/separation/roformer/session-chain.ts
-@@ -1,109 +1,161 @@
+@@ -1,109 +1,164 @@
 -import {
 -  type GpuDeviceLike,
 -  type Ort,
@@ -2284,6 +2288,7 @@ diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separati
 +  device?: GpuDeviceLike;
 +  native: boolean;
 +  nativeCpu?: boolean;
++  strictGpu?: boolean;
 +  parts?: readonly CachedModel[];
 +}
 +
@@ -2315,6 +2320,7 @@ diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separati
 +  options: LoadOptions,
 +  native = false,
 +  cpuOnly = false,
++  strictGpu = false,
 +): Promise<SessionChain> {
 +  if (native) {
 +    const sessions: OrtSession[] = [];
@@ -2326,10 +2332,11 @@ diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separati
 +        const bytes = await readPart(part, options, loaded => options.onProgress(done + loaded, total));
 +        const session = await openNativeSession(bytes, { retryCpu: false, roformer: true, cpuOnly });
 +        sessions.push(session);
++        if (strictGpu && session.nativeProvider !== "DirectML") throw new Error("Native DirectML was unavailable; CPU fallback is excluded from the GPU benchmark.");
 +        options.signal.throwIfAborted();
 +        done += part.approxBytes;
 +      }
-+      return { sessions, native: true, nativeCpu: cpuOnly, parts };
++      return { sessions, native: true, nativeCpu: cpuOnly, parts, strictGpu };
 +    } catch (error) {
 +      await releaseSessionChain(sessions);
 +      options.signal.throwIfAborted();
@@ -2379,7 +2386,7 @@ diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separati
 +      const result = await runNativeChain(chain.sessions, input);
 +      return isCancelled() ? null : result;
 +    } catch (error) {
-+      if ((error as { code?: string }).code !== "device-lost" || chain.nativeCpu || !chain.parts) throw error;
++      if (chain.strictGpu || (error as { code?: string }).code !== "device-lost" || chain.nativeCpu || !chain.parts) throw error;
 +      // Preserve the prepared chunk. Do not transfer or decode the song again.
 +      await releaseSessionChain(chain.sessions);
 +      chain.sessions = [];
@@ -2431,7 +2438,7 @@ diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separati
 diff --git a/src/audio/separation/roformer/worker.ts b/src/audio/separation/roformer/worker.ts
 --- a/src/audio/separation/roformer/worker.ts
 +++ b/src/audio/separation/roformer/worker.ts
-@@ -1,229 +1,231 @@
+@@ -1,229 +1,233 @@
 -/// <reference lib="webworker" />
 -import { type ShutdownReply, type ShutdownRequest, answerShutdown } from "@/audio/end-worker";
 -import { type Ort, loadOrt } from "@/audio/ort-runtime";
@@ -2678,8 +2685,8 @@ diff --git a/src/audio/separation/roformer/worker.ts b/src/audio/separation/rofo
 +// -- Types --------------------------------------------------------------------
 +
 +type InboundMessage =
-+  | { type: "init"; seq: number }
-+  | { type: "process"; seq: number; channels: Float32Array[]; totalFrames: number }
++  | { type: "init"; seq: number; backend?: "native" | "webgpu" }
++  | { type: "process"; seq: number; channels: Float32Array[]; totalFrames: number; blend?: "smooth" | "original" }
 +  | ShutdownRequest
 +  | { type: "cancel" };
 +
@@ -2734,7 +2741,7 @@ diff --git a/src/audio/separation/roformer/worker.ts b/src/audio/separation/rofo
 +// -- Requests -----------------------------------------------------------------
 +
 +// The sessions stay loaded between songs: building them again in the same tab would briefly hold two copies.
-+async function init(seq: number, isCancelled: () => boolean): Promise<void> {
++async function init(seq: number, isCancelled: () => boolean, backend?: "native" | "webgpu"): Promise<void> {
 +  if (deviceLost) throw new Error(`The GPU stopped responding (${deviceLost}).`);
 +  if (chain) {
 +    post({ type: "done", seq });
@@ -2742,7 +2749,8 @@ diff --git a/src/audio/separation/roformer/worker.ts b/src/audio/separation/rofo
 +  }
 +  const baseUrl = getModelBaseUrl();
 +  if (!baseUrl) throw Object.assign(new Error("VITE_VOCAL_MODEL_BASE_URL is not configured."), { code: "no-base-url" });
-+  const native = await nativeModelsEnabled();
++  const native = backend ? backend === "native" : await nativeModelsEnabled();
++  if (backend === "native" && !(await nativeModelsEnabled())) throw new Error("Enable native model acceleration and restart Composer first.");
 +  runtime ??= await loadOrt(native ? "native" : "webgpu", false);
 +  const controller = new AbortController();
 +  const watch = setInterval(() => isCancelled() && controller.abort(), 250);
@@ -2750,7 +2758,7 @@ diff --git a/src/audio/separation/roformer/worker.ts b/src/audio/separation/rofo
 +    chain = await loadSessionChain(runtime, roformerParts(baseUrl), {
 +      signal: controller.signal,
 +      onProgress: (loaded, total) => post({ type: "progress", seq, loaded, total }),
-+    }, native);
++    }, native, false, backend === "native");
 +  } finally {
 +    clearInterval(watch);
 +  }
@@ -2768,6 +2776,7 @@ diff --git a/src/audio/separation/roformer/worker.ts b/src/audio/separation/rofo
 +  channels: Float32Array[],
 +  frames: number,
 +  isCancelled: () => boolean,
++  blend: "smooth" | "original" = "smooth",
 +): Promise<Float32Array[] | null> {
 +  const ort = runtime;
 +  const sessions = chain;
@@ -2799,7 +2808,7 @@ diff --git a/src/audio/separation/roformer/worker.ts b/src/audio/separation/rofo
 +  const failure = () => preparer.error ?? mixer.error;
 +  try {
 +    log(`separating ${count} chunks with Mel-Band RoFormer`);
-+    await Promise.all([preparer.loadSong(channels, frames), mixer.beginMix(frames, channels.length)]);
++    await Promise.all([preparer.loadSong(channels, frames), mixer.beginMix(frames, channels.length, blend)]);
 +    for (let i = 0; i < PREPARE_AHEAD; i++) ask(i);
 +    let gpuStarted = 0;
 +    for (let k = 0; k < count; k++) {
@@ -2855,9 +2864,9 @@ diff --git a/src/audio/separation/roformer/worker.ts b/src/audio/separation/rofo
 +async function handle(request: Request, isCancelled: () => boolean): Promise<void> {
 +  const { seq } = request;
 +  try {
-+    if (request.type === "init") await init(seq, isCancelled);
++    if (request.type === "init") await init(seq, isCancelled, request.backend);
 +    else {
-+      const vocals = await separate(seq, request.channels, request.totalFrames, isCancelled);
++      const vocals = await separate(seq, request.channels, request.totalFrames, isCancelled, request.blend);
 +      if (!vocals) post({ type: "cancelled", seq });
 +      else
 +        post(
@@ -3102,7 +3111,7 @@ diff --git a/src/audio/native-model-runtime.ts b/src/audio/native-model-runtime.
 new file mode 100644
 --- /dev/null
 +++ b/src/audio/native-model-runtime.ts
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,122 @@
 +import type { OrtSession, OrtTensor } from "@/audio/ort-runtime";
 +
 +const ROOT = "/__desktop/native-models";
@@ -3195,6 +3204,7 @@ new file mode 100644
 +  const session: OrtSession = {
 +    native: true,
 +    get nativeId() { return meta.id; },
++    get nativeProvider() { return meta.provider; },
 +    get inputNames() { return meta.inputNames; },
 +    get outputNames() { return meta.outputNames; },
 +    async run(feeds) {
@@ -3389,3 +3399,2583 @@ diff --git a/src/audio/separation/backend-selection.ts b/src/audio/separation/ba
 +
 +export { chooseBackend, runnableVariant };
 +export type { BackendChoice };
+diff --git a/src/audio/separation/roformer/demix.ts b/src/audio/separation/roformer/demix.ts
+--- a/src/audio/separation/roformer/demix.ts
++++ b/src/audio/separation/roformer/demix.ts
+@@ -1,120 +1,135 @@
+-import { reflectPad } from "@/audio/separation/stft";
+-import { RF_CHUNK } from "@/audio/separation/roformer/spec";
+-
+-// MSST's `demix` in its generic mode, with the KJ config's 2 overlaps and batch size 4. The model never sees a
+-// batch here, but MSST picks the fade window once per batch of 4, and the stems this reproduces were made that way:
+-// every chunk of the first batch keeps its fade-in unless the song is one chunk long, and every chunk of the last
+-// batch loses its fade-out.
+-
+-// -- Constants ----------------------------------------------------------------
+-
+-const NUM_OVERLAP = 2;
+-const MSST_BATCH = 4;
+-const STEP = RF_CHUNK / NUM_OVERLAP;
+-const BORDER = RF_CHUNK - STEP;
+-const FADE = Math.floor(RF_CHUNK / 10);
+-
+-// -- Types --------------------------------------------------------------------
+-
+-interface DemixPlan {
+-  /** Reflect padding added to both ends of the song. */
+-  pad: number;
+-  /** Chunk starts in the padded song. */
+-  starts: number[];
+-  /** The fade window each chunk is weighted by. */
+-  windows: Float32Array[];
+-}
+-
+-interface DemixChunk {
+-  channels: Float32Array[];
+-  /** Song samples in the chunk; the rest is padding. */
+-  length: number;
+-}
+-
+-interface DemixSum {
+-  sum: Float32Array[];
+-  weight: Float32Array;
+-}
+-
+-// -- Planning -----------------------------------------------------------------
+-
+-function fadeWindows(): { both: Float32Array; noFadeIn: Float32Array; noFadeOut: Float32Array } {
+-  const both = new Float32Array(RF_CHUNK).fill(1);
+-  for (let i = 0; i < FADE; i++) {
+-    both[i] = i / (FADE - 1);
+-    both[RF_CHUNK - FADE + i] = 1 - i / (FADE - 1);
+-  }
+-  const noFadeIn = both.slice();
+-  noFadeIn.fill(1, 0, FADE);
+-  const noFadeOut = both.slice();
+-  noFadeOut.fill(1, RF_CHUNK - FADE);
+-  return { both, noFadeIn, noFadeOut };
+-}
+-
+-function demixPlan(frames: number): DemixPlan {
+-  const pad = frames > 2 * BORDER ? BORDER : 0;
+-  const total = frames + 2 * pad;
+-  const starts: number[] = [];
+-  for (let start = 0; start < total; start += STEP) starts.push(start);
+-  const { both, noFadeIn, noFadeOut } = fadeWindows();
+-  const windows: Float32Array[] = [];
+-  for (let first = 0; first < starts.length; first += MSST_BATCH) {
+-    const batch = starts.slice(first, first + MSST_BATCH);
+-    const last = batch[batch.length - 1];
+-    const window = last === 0 ? noFadeIn : last + STEP >= total ? noFadeOut : both;
+-    for (let k = 0; k < batch.length; k++) windows.push(window);
+-  }
+-  return { pad, starts, windows };
+-}
+-
+-function padSong(channels: readonly Float32Array[], pad: number): Float32Array[] {
+-  return channels.map((channel) => (pad > 0 ? reflectPad(channel, pad, pad) : channel));
+-}
+-
+-// A short last chunk is reflect-padded when it holds more than half a chunk, and zero-padded otherwise.
+-function chunkAt(padded: readonly Float32Array[], start: number): DemixChunk {
+-  const length = Math.min(RF_CHUNK, padded[0].length - start);
+-  const channels = padded.map((channel) => {
+-    const part = new Float32Array(RF_CHUNK);
+-    part.set(channel.subarray(start, start + length));
+-    if (length < RF_CHUNK && length > RF_CHUNK / 2) {
+-      for (let j = 0; length + j < RF_CHUNK; j++) part[length + j] = part[length - 2 - j];
+-    }
+-    return part;
+-  });
+-  return { channels, length };
+-}
+-
+-// -- Stitching ----------------------------------------------------------------
+-
+-function demixSum(paddedFrames: number, channelCount: number): DemixSum {
+-  return {
+-    sum: Array.from({ length: channelCount }, () => new Float32Array(paddedFrames)),
+-    weight: new Float32Array(paddedFrames),
+-  };
+-}
+-
+-function addChunk(acc: DemixSum, vocals: readonly Float32Array[], start: number, length: number, window: Float32Array) {
+-  vocals.forEach((channel, c) => {
+-    const sum = acc.sum[c];
+-    for (let j = 0; j < length; j++) sum[start + j] += channel[j] * window[j];
+-  });
+-  for (let j = 0; j < length; j++) acc.weight[start + j] += window[j];
+-}
+-
+-// Samples no window reaches (a zero weight) come out silent, as MSST's nan_to_num leaves them.
+-function finishDemix(acc: DemixSum, pad: number, frames: number): Float32Array[] {
+-  return acc.sum.map((sum) => {
+-    const out = new Float32Array(frames);
+-    for (let j = 0; j < frames; j++) {
+-      const weight = acc.weight[pad + j];
+-      out[j] = weight > 0 ? sum[pad + j] / weight : 0;
+-    }
+-    return out;
+-  });
+-}
+-
+-// -- Exports ------------------------------------------------------------------
+-
+-export { addChunk, chunkAt, demixPlan, demixSum, finishDemix, padSong };
+-export type { DemixPlan, DemixSum };
++import { reflectPad } from "@/audio/separation/stft";
++import { RF_CHUNK } from "@/audio/separation/roformer/spec";
++
++// MSST's `demix` in its generic mode, with the KJ config's 2 overlaps and batch size 4. The model never sees a
++// batch here, but MSST picks the fade window once per batch of 4, and the stems this reproduces were made that way:
++// every chunk of the first batch keeps its fade-in unless the song is one chunk long, and every chunk of the last
++// batch loses its fade-out.
++
++// -- Constants ----------------------------------------------------------------
++
++const NUM_OVERLAP = 2;
++const MSST_BATCH = 4;
++const STEP = RF_CHUNK / NUM_OVERLAP;
++const BORDER = RF_CHUNK - STEP;
++const FADE = Math.floor(RF_CHUNK / 10);
++
++// -- Types --------------------------------------------------------------------
++
++interface DemixPlan {
++  /** Reflect padding added to both ends of the song. */
++  pad: number;
++  /** Chunk starts in the padded song. */
++  starts: number[];
++  /** The fade window each chunk is weighted by. */
++  windows: Float32Array[];
++}
++
++interface DemixChunk {
++  channels: Float32Array[];
++  /** Song samples in the chunk; the rest is padding. */
++  length: number;
++}
++
++interface DemixSum {
++  sum: Float32Array[];
++  weight: Float32Array;
++}
++
++// -- Planning -----------------------------------------------------------------
++
++function fadeWindows(): { both: Float32Array; noFadeIn: Float32Array; noFadeOut: Float32Array } {
++  const both = new Float32Array(RF_CHUNK).fill(1);
++  for (let i = 0; i < FADE; i++) {
++    both[i] = i / (FADE - 1);
++    both[RF_CHUNK - FADE + i] = 1 - i / (FADE - 1);
++  }
++  const noFadeIn = both.slice();
++  noFadeIn.fill(1, 0, FADE);
++  const noFadeOut = both.slice();
++  noFadeOut.fill(1, RF_CHUNK - FADE);
++  return { both, noFadeIn, noFadeOut };
++}
++
++function demixPlan(frames: number, blend: "original" | "smooth" = "original"): DemixPlan {
++  const pad = frames > 2 * BORDER ? BORDER : 0;
++  const total = frames + 2 * pad;
++  const starts: number[] = [];
++  for (let start = 0; start < total; start += STEP) starts.push(start);
++  if (blend === "smooth") {
++    // Adjacent half-chunk windows sum to one. The model's less reliable
++    // context edges receive less weight; the start/end of the song stay audible.
++    const rise = new Float32Array(STEP);
++    for (let j = 0; j < STEP; j++) rise[j] = 0.5 - 0.5 * Math.cos(Math.PI * j / (STEP - 1));
++    const middle = new Float32Array(RF_CHUNK);
++    middle.set(rise);
++    for (let j = 0; j < STEP; j++) middle[STEP + j] = 1 - rise[j];
++    const first = middle.slice();
++    first.fill(1, 0, STEP);
++    const last = middle.slice();
++    last.fill(1, STEP);
++    const single = new Float32Array(RF_CHUNK).fill(1);
++    return { pad, starts, windows: starts.map((_, i) => starts.length === 1 ? single : i === 0 ? first : i === starts.length - 1 ? last : middle) };
++  }
++  const { both, noFadeIn, noFadeOut } = fadeWindows();
++  const windows: Float32Array[] = [];
++  for (let first = 0; first < starts.length; first += MSST_BATCH) {
++    const batch = starts.slice(first, first + MSST_BATCH);
++    const last = batch[batch.length - 1];
++    const window = last === 0 ? noFadeIn : last + STEP >= total ? noFadeOut : both;
++    for (let k = 0; k < batch.length; k++) windows.push(window);
++  }
++  return { pad, starts, windows };
++}
++
++function padSong(channels: readonly Float32Array[], pad: number): Float32Array[] {
++  return channels.map((channel) => (pad > 0 ? reflectPad(channel, pad, pad) : channel));
++}
++
++// A short last chunk is reflect-padded when it holds more than half a chunk, and zero-padded otherwise.
++function chunkAt(padded: readonly Float32Array[], start: number): DemixChunk {
++  const length = Math.min(RF_CHUNK, padded[0].length - start);
++  const channels = padded.map((channel) => {
++    const part = new Float32Array(RF_CHUNK);
++    part.set(channel.subarray(start, start + length));
++    if (length < RF_CHUNK && length > RF_CHUNK / 2) {
++      for (let j = 0; length + j < RF_CHUNK; j++) part[length + j] = part[length - 2 - j];
++    }
++    return part;
++  });
++  return { channels, length };
++}
++
++// -- Stitching ----------------------------------------------------------------
++
++function demixSum(paddedFrames: number, channelCount: number): DemixSum {
++  return {
++    sum: Array.from({ length: channelCount }, () => new Float32Array(paddedFrames)),
++    weight: new Float32Array(paddedFrames),
++  };
++}
++
++function addChunk(acc: DemixSum, vocals: readonly Float32Array[], start: number, length: number, window: Float32Array) {
++  vocals.forEach((channel, c) => {
++    const sum = acc.sum[c];
++    for (let j = 0; j < length; j++) sum[start + j] += channel[j] * window[j];
++  });
++  for (let j = 0; j < length; j++) acc.weight[start + j] += window[j];
++}
++
++// Samples no window reaches (a zero weight) come out silent, as MSST's nan_to_num leaves them.
++function finishDemix(acc: DemixSum, pad: number, frames: number): Float32Array[] {
++  return acc.sum.map((sum) => {
++    const out = new Float32Array(frames);
++    for (let j = 0; j < frames; j++) {
++      const weight = acc.weight[pad + j];
++      out[j] = weight > 0 ? sum[pad + j] / weight : 0;
++    }
++    return out;
++  });
++}
++
++// -- Exports ------------------------------------------------------------------
++
++export { addChunk, chunkAt, demixPlan, demixSum, finishDemix, padSong };
++export type { DemixPlan, DemixSum };
+
+diff --git a/src/audio/separation/roformer/dsp-lane.ts b/src/audio/separation/roformer/dsp-lane.ts
+--- a/src/audio/separation/roformer/dsp-lane.ts
++++ b/src/audio/separation/roformer/dsp-lane.ts
+@@ -1,100 +1,100 @@
+-import type { DspReply, DspRequest, PreparedChunk } from "@/audio/separation/roformer/dsp-worker";
+-import type { Spectrogram } from "@/audio/separation/stft";
+-
+-// -- Types --------------------------------------------------------------------
+-
+-interface Pending {
+-  resolve: (result: unknown) => void;
+-  reject: (err: Error) => void;
+-}
+-
+-// -- Lane ---------------------------------------------------------------------
+-
+-/** One DSP worker, called like a function. Any failure rejects every call in flight and every later call. */
+-class DspLane {
+-  private readonly worker: Worker;
+-  private readonly pending = new Map<number, Pending>();
+-  private nextId = 0;
+-  private failure: Error | null = null;
+-
+-  constructor(name: string) {
+-    this.worker = new Worker(new URL("./dsp-worker.ts", import.meta.url), { type: "module", name });
+-    this.worker.addEventListener("message", (ev: MessageEvent<DspReply>) => this.onReply(ev.data));
+-    this.worker.addEventListener("error", (ev) => {
+-      ev.preventDefault();
+-      this.fail(new Error(`The audio worker crashed: ${ev.message || "it didn't start"}`));
+-    });
+-    this.worker.addEventListener("messageerror", () =>
+-      this.fail(new Error("The audio worker sent an unreadable message.")),
+-    );
+-  }
+-
+-  /** The first failure, if any. */
+-  get error(): Error | null {
+-    return this.failure;
+-  }
+-
+-  loadSong(channels: Float32Array[], frames: number): Promise<void> {
+-    return this.call(
+-      { type: "load-song", channels, frames },
+-      channels.map((c) => c.buffer),
+-    ) as Promise<void>;
+-  }
+-
+-  prepare(index: number): Promise<PreparedChunk> {
+-    return this.call({ type: "prepare", index }) as Promise<PreparedChunk>;
+-  }
+-
+-  beginMix(frames: number, channelCount: number): Promise<void> {
+-    return this.call({ type: "begin-mix", frames, channelCount }) as Promise<void>;
+-  }
+-
+-  mix(index: number, length: number, specs: Spectrogram[], masks: Float32Array): Promise<void> {
+-    const transfer = [masks.buffer, ...specs.flatMap((spec) => [spec.real.buffer, spec.imag.buffer])];
+-    return this.call({ type: "mix", index, length, specs, masks }, transfer) as Promise<void>;
+-  }
+-
+-  endMix(): Promise<Float32Array[]> {
+-    return this.call({ type: "end-mix" }) as Promise<Float32Array[]>;
+-  }
+-
+-  terminate(): void {
+-    this.worker.terminate();
+-    this.fail(new Error("The audio worker was stopped."));
+-  }
+-
+-  private call(request: DspRequest, transfer: Transferable[] = []): Promise<unknown> {
+-    if (this.failure) return Promise.reject(this.failure);
+-    const id = ++this.nextId;
+-    const result = new Promise<unknown>((resolve, reject) => this.pending.set(id, { resolve, reject }));
+-    try {
+-      this.worker.postMessage({ ...request, id }, transfer);
+-    } catch (err) {
+-      this.fail(err instanceof Error ? err : new Error(String(err)));
+-    }
+-    return result;
+-  }
+-
+-  private onReply(reply: DspReply) {
+-    const pending = this.pending.get(reply.id);
+-    if (!pending) return;
+-    this.pending.delete(reply.id);
+-    if (reply.ok) pending.resolve(reply.result);
+-    else {
+-      const err = new Error(reply.message);
+-      this.failure ??= err;
+-      pending.reject(err);
+-    }
+-  }
+-
+-  private fail(err: Error) {
+-    this.failure ??= err;
+-    const pending = [...this.pending.values()];
+-    this.pending.clear();
+-    for (const p of pending) p.reject(this.failure);
+-  }
+-}
+-
+-// -- Exports ------------------------------------------------------------------
+-
+-export { DspLane };
++import type { DspReply, DspRequest, PreparedChunk } from "@/audio/separation/roformer/dsp-worker";
++import type { Spectrogram } from "@/audio/separation/stft";
++
++// -- Types --------------------------------------------------------------------
++
++interface Pending {
++  resolve: (result: unknown) => void;
++  reject: (err: Error) => void;
++}
++
++// -- Lane ---------------------------------------------------------------------
++
++/** One DSP worker, called like a function. Any failure rejects every call in flight and every later call. */
++class DspLane {
++  private readonly worker: Worker;
++  private readonly pending = new Map<number, Pending>();
++  private nextId = 0;
++  private failure: Error | null = null;
++
++  constructor(name: string) {
++    this.worker = new Worker(new URL("./dsp-worker.ts", import.meta.url), { type: "module", name });
++    this.worker.addEventListener("message", (ev: MessageEvent<DspReply>) => this.onReply(ev.data));
++    this.worker.addEventListener("error", (ev) => {
++      ev.preventDefault();
++      this.fail(new Error(`The audio worker crashed: ${ev.message || "it didn't start"}`));
++    });
++    this.worker.addEventListener("messageerror", () =>
++      this.fail(new Error("The audio worker sent an unreadable message.")),
++    );
++  }
++
++  /** The first failure, if any. */
++  get error(): Error | null {
++    return this.failure;
++  }
++
++  loadSong(channels: Float32Array[], frames: number): Promise<void> {
++    return this.call(
++      { type: "load-song", channels, frames },
++      channels.map((c) => c.buffer),
++    ) as Promise<void>;
++  }
++
++  prepare(index: number): Promise<PreparedChunk> {
++    return this.call({ type: "prepare", index }) as Promise<PreparedChunk>;
++  }
++
++  beginMix(frames: number, channelCount: number, blend: "smooth" | "original" = "smooth"): Promise<void> {
++    return this.call({ type: "begin-mix", frames, channelCount, blend }) as Promise<void>;
++  }
++
++  mix(index: number, length: number, specs: Spectrogram[], masks: Float32Array): Promise<void> {
++    const transfer = [masks.buffer, ...specs.flatMap((spec) => [spec.real.buffer, spec.imag.buffer])];
++    return this.call({ type: "mix", index, length, specs, masks }, transfer) as Promise<void>;
++  }
++
++  endMix(): Promise<Float32Array[]> {
++    return this.call({ type: "end-mix" }) as Promise<Float32Array[]>;
++  }
++
++  terminate(): void {
++    this.worker.terminate();
++    this.fail(new Error("The audio worker was stopped."));
++  }
++
++  private call(request: DspRequest, transfer: Transferable[] = []): Promise<unknown> {
++    if (this.failure) return Promise.reject(this.failure);
++    const id = ++this.nextId;
++    const result = new Promise<unknown>((resolve, reject) => this.pending.set(id, { resolve, reject }));
++    try {
++      this.worker.postMessage({ ...request, id }, transfer);
++    } catch (err) {
++      this.fail(err instanceof Error ? err : new Error(String(err)));
++    }
++    return result;
++  }
++
++  private onReply(reply: DspReply) {
++    const pending = this.pending.get(reply.id);
++    if (!pending) return;
++    this.pending.delete(reply.id);
++    if (reply.ok) pending.resolve(reply.result);
++    else {
++      const err = new Error(reply.message);
++      this.failure ??= err;
++      pending.reject(err);
++    }
++  }
++
++  private fail(err: Error) {
++    this.failure ??= err;
++    const pending = [...this.pending.values()];
++    this.pending.clear();
++    for (const p of pending) p.reject(this.failure);
++  }
++}
++
++// -- Exports ------------------------------------------------------------------
++
++export { DspLane };
+
+diff --git a/src/audio/separation/roformer/dsp-worker.ts b/src/audio/separation/roformer/dsp-worker.ts
+--- a/src/audio/separation/roformer/dsp-worker.ts
++++ b/src/audio/separation/roformer/dsp-worker.ts
+@@ -1,111 +1,111 @@
+-/// <reference lib="webworker" />
+-
+-import {
+-  addChunk,
+-  chunkAt,
+-  type DemixPlan,
+-  type DemixSum,
+-  demixPlan,
+-  demixSum,
+-  finishDemix,
+-  padSong,
+-} from "@/audio/separation/roformer/demix";
+-import { bandLayout } from "@/audio/separation/roformer/spec";
+-import { bandFeatures, chunkSpectrogram, maskedChannels } from "@/audio/separation/roformer/spectral";
+-import type { Spectrogram } from "@/audio/separation/stft";
+-import { describeError } from "@/audio/separation/worker-log";
+-
+-declare const self: DedicatedWorkerGlobalScope;
+-
+-// The RoFormer's CPU side, off the worker that drives the GPU: there, a long synchronous step keeps the next graph
+-// from being submitted, and the GPU sits idle. One instance prepares chunks (STFT and band gather), another mixes
+-// them back (mask, inverse STFT, overlap-add), each a queue in arrival order.
+-
+-// -- Types --------------------------------------------------------------------
+-
+-type DspRequest =
+-  | { type: "load-song"; channels: Float32Array[]; frames: number }
+-  | { type: "prepare"; index: number }
+-  | { type: "begin-mix"; frames: number; channelCount: number }
+-  | { type: "mix"; index: number; length: number; specs: Spectrogram[]; masks: Float32Array }
+-  | { type: "end-mix" };
+-
+-type DspReply = { id: number; ok: true; result?: unknown } | { id: number; ok: false; message: string };
+-
+-interface PreparedChunk {
+-  specs: Spectrogram[];
+-  features: Float32Array;
+-  /** Song samples in the chunk; the rest is padding. */
+-  length: number;
+-}
+-
+-// -- State --------------------------------------------------------------------
+-
+-const layout = bandLayout();
+-let song: { padded: Float32Array[]; starts: number[] } | null = null;
+-let mixing: { plan: DemixPlan; acc: DemixSum; frames: number; next: number } | null = null;
+-
+-// -- Helpers ------------------------------------------------------------------
+-
+-function specBuffers(specs: readonly Spectrogram[]): ArrayBuffer[] {
+-  return specs.flatMap((spec) => [spec.real.buffer as ArrayBuffer, spec.imag.buffer as ArrayBuffer]);
+-}
+-
+-// -- Requests -----------------------------------------------------------------
+-
+-function prepare(index: number): [PreparedChunk, Transferable[]] {
+-  if (!song) throw new Error("No song is loaded.");
+-  const chunk = chunkAt(song.padded, song.starts[index]);
+-  const specs = chunk.channels.map(chunkSpectrogram);
+-  const features = bandFeatures(specs, layout);
+-  return [{ specs, features, length: chunk.length }, [features.buffer, ...specBuffers(specs)]];
+-}
+-
+-// Chunks are added in index order, as they were on one thread, so the float sums and the stems come out the same.
+-function mix(index: number, length: number, specs: Spectrogram[], masks: Float32Array): void {
+-  if (!mixing) throw new Error("No mix is open.");
+-  if (index !== mixing.next) throw new Error(`Chunk ${index} arrived out of order (expected ${mixing.next}).`);
+-  if (masks.some((v) => !Number.isFinite(v))) throw new Error("The vocal model returned invalid values.");
+-  const { plan, acc } = mixing;
+-  addChunk(acc, maskedChannels(specs, masks, layout), plan.starts[index], length, plan.windows[index]);
+-  mixing.next += 1;
+-}
+-
+-function handle(request: DspRequest): [unknown, Transferable[]] {
+-  switch (request.type) {
+-    case "load-song": {
+-      const plan = demixPlan(request.frames);
+-      song = { padded: padSong(request.channels, plan.pad), starts: plan.starts };
+-      return [undefined, []];
+-    }
+-    case "prepare":
+-      return prepare(request.index);
+-    case "begin-mix": {
+-      const plan = demixPlan(request.frames);
+-      const acc = demixSum(request.frames + 2 * plan.pad, request.channelCount);
+-      mixing = { plan, acc, frames: request.frames, next: 0 };
+-      return [undefined, []];
+-    }
+-    case "mix":
+-      mix(request.index, request.length, request.specs, request.masks);
+-      return [undefined, []];
+-    case "end-mix": {
+-      if (!mixing) throw new Error("No mix is open.");
+-      const vocals = finishDemix(mixing.acc, mixing.plan.pad, mixing.frames);
+-      mixing = null;
+-      return [vocals, vocals.map((channel) => channel.buffer)];
+-    }
+-  }
+-}
+-
+-self.addEventListener("message", (ev: MessageEvent<DspRequest & { id: number }>) => {
+-  const { id } = ev.data;
+-  try {
+-    const [result, transfer] = handle(ev.data);
+-    self.postMessage({ id, ok: true, result } satisfies DspReply, transfer);
+-  } catch (err) {
+-    self.postMessage({ id, ok: false, message: describeError(err) } satisfies DspReply);
+-  }
+-});
+-
+-export type { DspReply, DspRequest, PreparedChunk };
++/// <reference lib="webworker" />
++
++import {
++  addChunk,
++  chunkAt,
++  type DemixPlan,
++  type DemixSum,
++  demixPlan,
++  demixSum,
++  finishDemix,
++  padSong,
++} from "@/audio/separation/roformer/demix";
++import { bandLayout } from "@/audio/separation/roformer/spec";
++import { bandFeatures, chunkSpectrogram, maskedChannels } from "@/audio/separation/roformer/spectral";
++import type { Spectrogram } from "@/audio/separation/stft";
++import { describeError } from "@/audio/separation/worker-log";
++
++declare const self: DedicatedWorkerGlobalScope;
++
++// The RoFormer's CPU side, off the worker that drives the GPU: there, a long synchronous step keeps the next graph
++// from being submitted, and the GPU sits idle. One instance prepares chunks (STFT and band gather), another mixes
++// them back (mask, inverse STFT, overlap-add), each a queue in arrival order.
++
++// -- Types --------------------------------------------------------------------
++
++type DspRequest =
++  | { type: "load-song"; channels: Float32Array[]; frames: number }
++  | { type: "prepare"; index: number }
++  | { type: "begin-mix"; frames: number; channelCount: number; blend?: "smooth" | "original" }
++  | { type: "mix"; index: number; length: number; specs: Spectrogram[]; masks: Float32Array }
++  | { type: "end-mix" };
++
++type DspReply = { id: number; ok: true; result?: unknown } | { id: number; ok: false; message: string };
++
++interface PreparedChunk {
++  specs: Spectrogram[];
++  features: Float32Array;
++  /** Song samples in the chunk; the rest is padding. */
++  length: number;
++}
++
++// -- State --------------------------------------------------------------------
++
++const layout = bandLayout();
++let song: { padded: Float32Array[]; starts: number[] } | null = null;
++let mixing: { plan: DemixPlan; acc: DemixSum; frames: number; next: number } | null = null;
++
++// -- Helpers ------------------------------------------------------------------
++
++function specBuffers(specs: readonly Spectrogram[]): ArrayBuffer[] {
++  return specs.flatMap((spec) => [spec.real.buffer as ArrayBuffer, spec.imag.buffer as ArrayBuffer]);
++}
++
++// -- Requests -----------------------------------------------------------------
++
++function prepare(index: number): [PreparedChunk, Transferable[]] {
++  if (!song) throw new Error("No song is loaded.");
++  const chunk = chunkAt(song.padded, song.starts[index]);
++  const specs = chunk.channels.map(chunkSpectrogram);
++  const features = bandFeatures(specs, layout);
++  return [{ specs, features, length: chunk.length }, [features.buffer, ...specBuffers(specs)]];
++}
++
++// Chunks are added in index order, as they were on one thread, so the float sums and the stems come out the same.
++function mix(index: number, length: number, specs: Spectrogram[], masks: Float32Array): void {
++  if (!mixing) throw new Error("No mix is open.");
++  if (index !== mixing.next) throw new Error(`Chunk ${index} arrived out of order (expected ${mixing.next}).`);
++  if (masks.some((v) => !Number.isFinite(v))) throw new Error("The vocal model returned invalid values.");
++  const { plan, acc } = mixing;
++  addChunk(acc, maskedChannels(specs, masks, layout), plan.starts[index], length, plan.windows[index]);
++  mixing.next += 1;
++}
++
++function handle(request: DspRequest): [unknown, Transferable[]] {
++  switch (request.type) {
++    case "load-song": {
++      const plan = demixPlan(request.frames);
++      song = { padded: padSong(request.channels, plan.pad), starts: plan.starts };
++      return [undefined, []];
++    }
++    case "prepare":
++      return prepare(request.index);
++    case "begin-mix": {
++      const plan = demixPlan(request.frames, request.blend ?? "smooth");
++      const acc = demixSum(request.frames + 2 * plan.pad, request.channelCount);
++      mixing = { plan, acc, frames: request.frames, next: 0 };
++      return [undefined, []];
++    }
++    case "mix":
++      mix(request.index, request.length, request.specs, request.masks);
++      return [undefined, []];
++    case "end-mix": {
++      if (!mixing) throw new Error("No mix is open.");
++      const vocals = finishDemix(mixing.acc, mixing.plan.pad, mixing.frames);
++      mixing = null;
++      return [vocals, vocals.map((channel) => channel.buffer)];
++    }
++  }
++}
++
++self.addEventListener("message", (ev: MessageEvent<DspRequest & { id: number }>) => {
++  const { id } = ev.data;
++  try {
++    const [result, transfer] = handle(ev.data);
++    self.postMessage({ id, ok: true, result } satisfies DspReply, transfer);
++  } catch (err) {
++    self.postMessage({ id, ok: false, message: describeError(err) } satisfies DspReply);
++  }
++});
++
++export type { DspReply, DspRequest, PreparedChunk };
+
+diff --git a/src/audio/separation/roformer/worker-host.ts b/src/audio/separation/roformer/worker-host.ts
+--- a/src/audio/separation/roformer/worker-host.ts
++++ b/src/audio/separation/roformer/worker-host.ts
+@@ -1,192 +1,194 @@
+-import { endWorkerCleanly } from "@/audio/end-worker";
+-import type { InboundMessage, OutboundMessage } from "@/audio/separation/roformer/worker";
+-import type { ProcessOptions, ProcessResult, VocalSeparator } from "@/audio/separation/vocal-separator";
+-
+-// -- Types --------------------------------------------------------------------
+-
+-interface Pending {
+-  resolve: (vocals: Float32Array[] | undefined) => void;
+-  reject: (err: Error) => void;
+-  onProgress?: (loaded: number, total: number) => void;
+-}
+-
+-type Request = Exclude<InboundMessage, { type: "cancel" | "shutdown" }>;
+-type RequestBody = Request extends infer R ? (R extends Request ? Omit<R, "seq"> : never) : never;
+-
+-// -- Constants ----------------------------------------------------------------
+-
+-const LOG_PREFIX = "[roformer-host]";
+-// A worker's memory is freed some seconds after it ends. Loading a model before then holds both, which on a tight
+-// GPU is the difference between fitting and not, so a new worker waits this long after the last one ended.
+-const MEMORY_SETTLE_MS = 8_000;
+-// The model downloads in parts, so a quiet worker during init is a hung session create.
+-const INIT_INACTIVITY_TIMEOUT_MS = 120_000;
+-
+-// -- Functions ----------------------------------------------------------------
+-
+-function workerError(message: string, code: string): Error {
+-  return Object.assign(new Error(message), { code });
+-}
+-
+-function sleep(ms: number): Promise<void> {
+-  return new Promise((resolve) => setTimeout(resolve, ms));
+-}
+-
+-// -- Host ---------------------------------------------------------------------
+-
+-// Unlike the HTDemucs worker this one outlives a song: its sessions are reused for the next one. It ends on a
+-// failure, when the user picks another model, and before the alignment model loads.
+-class RoformerWorker implements VocalSeparator {
+-  private worker: Worker | null = null;
+-  private seq = 0;
+-  private readonly pending = new Map<number, Pending>();
+-  private endedAt = Number.NEGATIVE_INFINITY;
+-  private ending: Promise<void> | null = null;
+-  private initTimer: ReturnType<typeof setTimeout> | null = null;
+-
+-  get busy(): boolean {
+-    return this.pending.size > 0;
+-  }
+-
+-  /** Whether `releaseIfIdle` and `settled` will wait: an idle model to free, or a worker's memory still being freed. */
+-  get hasMemoryToFree(): boolean {
+-    if (this.worker && !this.busy) return true;
+-    return this.ending !== null || performance.now() < this.endedAt + MEMORY_SETTLE_MS;
+-  }
+-
+-  /** Resolves once the last worker has ended and its memory has had time to be freed. */
+-  async settled(): Promise<void> {
+-    await this.ending;
+-    const wait = this.endedAt + MEMORY_SETTLE_MS - performance.now();
+-    if (wait > 0) await sleep(wait);
+-  }
+-
+-  async init(onProgress?: (loaded: number, total: number) => void): Promise<void> {
+-    if (!this.worker) await this.settled();
+-    this.armInitTimeout();
+-    try {
+-      await this.request({ type: "init" }, (loaded, total) => {
+-        this.armInitTimeout();
+-        onProgress?.(loaded, total);
+-      });
+-    } finally {
+-      this.clearInitTimeout();
+-    }
+-  }
+-
+-  async process(opts: ProcessOptions): Promise<ProcessResult> {
+-    // A copy is transferred, so the caller's channels stay usable.
+-    const channels = opts.channels.map((c) => new Float32Array(c));
+-    const vocals = await this.request(
+-      { type: "process", channels, totalFrames: opts.totalFrames },
+-      opts.onProgress,
+-      channels.map((c) => c.buffer),
+-    );
+-    if (!vocals) throw new Error("The vocal model returned no audio.");
+-    return { vocals, numChannels: vocals.length, totalFrames: opts.totalFrames };
+-  }
+-
+-  cancel(): void {
+-    this.worker?.postMessage({ type: "cancel" } satisfies InboundMessage);
+-  }
+-
+-  /** Frees the model's memory unless it's separating. */
+-  async releaseIfIdle(): Promise<void> {
+-    if (!this.worker || this.busy) return;
+-    await this.end();
+-  }
+-
+-  /** Ends the worker; anything in flight fails. */
+-  dispose(): void {
+-    void this.end();
+-  }
+-
+-  // The worker frees its GPU before it's terminated (see `endWorkerCleanly`); a new one starts after `settled`.
+-  private end(): Promise<void> {
+-    const pending = [...this.pending.values()];
+-    this.pending.clear();
+-    this.clearInitTimeout();
+-    const worker = this.worker;
+-    this.worker = null;
+-    for (const p of pending) p.reject(workerError("The vocal model stopped.", "worker-ended"));
+-    if (!worker) return this.ending ?? Promise.resolve();
+-    const ending = endWorkerCleanly(worker).finally(() => {
+-      this.endedAt = performance.now();
+-      if (this.ending === ending) this.ending = null;
+-    });
+-    this.ending = ending;
+-    return ending;
+-  }
+-
+-  private ensureWorker(): Worker {
+-    if (this.worker) return this.worker;
+-    const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
+-    // A worker that was let go can still be shutting down; nothing it sends concerns the current one.
+-    const current = () => this.worker === worker;
+-    worker.addEventListener("error", (ev) => {
+-      console.error(LOG_PREFIX, "worker error event", ev.message, ev);
+-      if (current())
+-        this.failAll(workerError(`The vocal model crashed: ${ev.message || "unknown error"}`, "worker-error"));
+-    });
+-    worker.addEventListener("messageerror", () => {
+-      if (current()) this.failAll(workerError("The vocal model sent an unreadable message.", "worker-messageerror"));
+-    });
+-    worker.addEventListener("message", (ev: MessageEvent<OutboundMessage>) => current() && this.onMessage(ev.data));
+-    this.worker = worker;
+-    return worker;
+-  }
+-
+-  private request(
+-    body: RequestBody,
+-    onProgress?: (loaded: number, total: number) => void,
+-    transfer: Transferable[] = [],
+-  ): Promise<Float32Array[] | undefined> {
+-    const seq = ++this.seq;
+-    return new Promise((resolve, reject) => {
+-      this.pending.set(seq, { resolve, reject, onProgress });
+-      this.ensureWorker().postMessage({ ...body, seq } as Request, transfer);
+-    });
+-  }
+-
+-  private onMessage(msg: OutboundMessage) {
+-    if (msg.type === "shut-down") return;
+-    const pending = this.pending.get(msg.seq);
+-    if (!pending) return;
+-    if (msg.type === "progress") {
+-      pending.onProgress?.(msg.loaded, msg.total);
+-      return;
+-    }
+-    this.pending.delete(msg.seq);
+-    if (msg.type === "done") pending.resolve(msg.vocals);
+-    else if (msg.type === "cancelled") pending.reject(new DOMException("Cancelled", "AbortError"));
+-    else {
+-      pending.reject(workerError(msg.message, msg.code));
+-      // After a failure the GPU state is unknown, so the next run starts from a fresh worker.
+-      void this.end();
+-    }
+-  }
+-
+-  private failAll(err: Error) {
+-    const pending = [...this.pending.values()];
+-    this.pending.clear();
+-    void this.end();
+-    for (const p of pending) p.reject(err);
+-  }
+-
+-  private armInitTimeout() {
+-    this.clearInitTimeout();
+-    this.initTimer = setTimeout(
+-      () => this.failAll(workerError("The vocal model stopped responding while loading.", "init-timeout")),
+-      INIT_INACTIVITY_TIMEOUT_MS,
+-    );
+-  }
+-
+-  private clearInitTimeout() {
+-    if (this.initTimer) clearTimeout(this.initTimer);
+-    this.initTimer = null;
+-  }
+-}
+-
+-// -- Exports ------------------------------------------------------------------
+-
+-export { RoformerWorker };
++import { endWorkerCleanly } from "@/audio/end-worker";
++import type { InboundMessage, OutboundMessage } from "@/audio/separation/roformer/worker";
++import type { ProcessOptions, ProcessResult, VocalSeparator } from "@/audio/separation/vocal-separator";
++
++// -- Types --------------------------------------------------------------------
++
++interface Pending {
++  resolve: (vocals: Float32Array[] | undefined) => void;
++  reject: (err: Error) => void;
++  onProgress?: (loaded: number, total: number) => void;
++}
++
++type Request = Exclude<InboundMessage, { type: "cancel" | "shutdown" }>;
++type RequestBody = Request extends infer R ? (R extends Request ? Omit<R, "seq"> : never) : never;
++
++// -- Constants ----------------------------------------------------------------
++
++const LOG_PREFIX = "[roformer-host]";
++// A worker's memory is freed some seconds after it ends. Loading a model before then holds both, which on a tight
++// GPU is the difference between fitting and not, so a new worker waits this long after the last one ended.
++const MEMORY_SETTLE_MS = 8_000;
++// The model downloads in parts, so a quiet worker during init is a hung session create.
++const INIT_INACTIVITY_TIMEOUT_MS = 120_000;
++
++// -- Functions ----------------------------------------------------------------
++
++function workerError(message: string, code: string): Error {
++  return Object.assign(new Error(message), { code });
++}
++
++function sleep(ms: number): Promise<void> {
++  return new Promise((resolve) => setTimeout(resolve, ms));
++}
++
++// -- Host ---------------------------------------------------------------------
++
++// Unlike the HTDemucs worker this one outlives a song: its sessions are reused for the next one. It ends on a
++// failure, when the user picks another model, and before the alignment model loads.
++class RoformerWorker implements VocalSeparator {
++  private worker: Worker | null = null;
++  private seq = 0;
++  private readonly pending = new Map<number, Pending>();
++  private endedAt = Number.NEGATIVE_INFINITY;
++  private ending: Promise<void> | null = null;
++  private initTimer: ReturnType<typeof setTimeout> | null = null;
++
++  constructor(private readonly backend?: "native" | "webgpu") {}
++
++  get busy(): boolean {
++    return this.pending.size > 0;
++  }
++
++  /** Whether `releaseIfIdle` and `settled` will wait: an idle model to free, or a worker's memory still being freed. */
++  get hasMemoryToFree(): boolean {
++    if (this.worker && !this.busy) return true;
++    return this.ending !== null || performance.now() < this.endedAt + MEMORY_SETTLE_MS;
++  }
++
++  /** Resolves once the last worker has ended and its memory has had time to be freed. */
++  async settled(): Promise<void> {
++    await this.ending;
++    const wait = this.endedAt + MEMORY_SETTLE_MS - performance.now();
++    if (wait > 0) await sleep(wait);
++  }
++
++  async init(onProgress?: (loaded: number, total: number) => void): Promise<void> {
++    if (!this.worker) await this.settled();
++    this.armInitTimeout();
++    try {
++      await this.request({ type: "init", backend: this.backend }, (loaded, total) => {
++        this.armInitTimeout();
++        onProgress?.(loaded, total);
++      });
++    } finally {
++      this.clearInitTimeout();
++    }
++  }
++
++  async process(opts: ProcessOptions & { blend?: "smooth" | "original" }): Promise<ProcessResult> {
++    // A copy is transferred, so the caller's channels stay usable.
++    const channels = opts.channels.map((c) => new Float32Array(c));
++    const vocals = await this.request(
++      { type: "process", channels, totalFrames: opts.totalFrames, blend: opts.blend },
++      opts.onProgress,
++      channels.map((c) => c.buffer),
++    );
++    if (!vocals) throw new Error("The vocal model returned no audio.");
++    return { vocals, numChannels: vocals.length, totalFrames: opts.totalFrames };
++  }
++
++  cancel(): void {
++    this.worker?.postMessage({ type: "cancel" } satisfies InboundMessage);
++  }
++
++  /** Frees the model's memory unless it's separating. */
++  async releaseIfIdle(): Promise<void> {
++    if (!this.worker || this.busy) return;
++    await this.end();
++  }
++
++  /** Ends the worker; anything in flight fails. */
++  dispose(): void {
++    void this.end();
++  }
++
++  // The worker frees its GPU before it's terminated (see `endWorkerCleanly`); a new one starts after `settled`.
++  private end(): Promise<void> {
++    const pending = [...this.pending.values()];
++    this.pending.clear();
++    this.clearInitTimeout();
++    const worker = this.worker;
++    this.worker = null;
++    for (const p of pending) p.reject(workerError("The vocal model stopped.", "worker-ended"));
++    if (!worker) return this.ending ?? Promise.resolve();
++    const ending = endWorkerCleanly(worker).finally(() => {
++      this.endedAt = performance.now();
++      if (this.ending === ending) this.ending = null;
++    });
++    this.ending = ending;
++    return ending;
++  }
++
++  private ensureWorker(): Worker {
++    if (this.worker) return this.worker;
++    const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
++    // A worker that was let go can still be shutting down; nothing it sends concerns the current one.
++    const current = () => this.worker === worker;
++    worker.addEventListener("error", (ev) => {
++      console.error(LOG_PREFIX, "worker error event", ev.message, ev);
++      if (current())
++        this.failAll(workerError(`The vocal model crashed: ${ev.message || "unknown error"}`, "worker-error"));
++    });
++    worker.addEventListener("messageerror", () => {
++      if (current()) this.failAll(workerError("The vocal model sent an unreadable message.", "worker-messageerror"));
++    });
++    worker.addEventListener("message", (ev: MessageEvent<OutboundMessage>) => current() && this.onMessage(ev.data));
++    this.worker = worker;
++    return worker;
++  }
++
++  private request(
++    body: RequestBody,
++    onProgress?: (loaded: number, total: number) => void,
++    transfer: Transferable[] = [],
++  ): Promise<Float32Array[] | undefined> {
++    const seq = ++this.seq;
++    return new Promise((resolve, reject) => {
++      this.pending.set(seq, { resolve, reject, onProgress });
++      this.ensureWorker().postMessage({ ...body, seq } as Request, transfer);
++    });
++  }
++
++  private onMessage(msg: OutboundMessage) {
++    if (msg.type === "shut-down") return;
++    const pending = this.pending.get(msg.seq);
++    if (!pending) return;
++    if (msg.type === "progress") {
++      pending.onProgress?.(msg.loaded, msg.total);
++      return;
++    }
++    this.pending.delete(msg.seq);
++    if (msg.type === "done") pending.resolve(msg.vocals);
++    else if (msg.type === "cancelled") pending.reject(new DOMException("Cancelled", "AbortError"));
++    else {
++      pending.reject(workerError(msg.message, msg.code));
++      // After a failure the GPU state is unknown, so the next run starts from a fresh worker.
++      void this.end();
++    }
++  }
++
++  private failAll(err: Error) {
++    const pending = [...this.pending.values()];
++    this.pending.clear();
++    void this.end();
++    for (const p of pending) p.reject(err);
++  }
++
++  private armInitTimeout() {
++    this.clearInitTimeout();
++    this.initTimer = setTimeout(
++      () => this.failAll(workerError("The vocal model stopped responding while loading.", "init-timeout")),
++      INIT_INACTIVITY_TIMEOUT_MS,
++    );
++  }
++
++  private clearInitTimeout() {
++    if (this.initTimer) clearTimeout(this.initTimer);
++    this.initTimer = null;
++  }
++}
++
++// -- Exports ------------------------------------------------------------------
++
++export { RoformerWorker };
+
+diff --git a/src/audio/separation/roformer/demix.test.ts b/src/audio/separation/roformer/demix.test.ts
+--- a/src/audio/separation/roformer/demix.test.ts
++++ b/src/audio/separation/roformer/demix.test.ts
+@@ -1,36 +1,55 @@
+-import { addChunk, chunkAt, demixPlan, demixSum, finishDemix, padSong } from "@/audio/separation/roformer/demix";
+-import { RF_CHUNK } from "@/audio/separation/roformer/spec";
+-import { describe, expect, it } from "vitest";
+-
+-// A model that returns its input: stitching must give back the song.
+-function identityDemix(song: Float32Array[]): Float32Array[] {
+-  const plan = demixPlan(song[0].length);
+-  const padded = padSong(song, plan.pad);
+-  const acc = demixSum(padded[0].length, song.length);
+-  plan.starts.forEach((start, k) => {
+-    const chunk = chunkAt(padded, start);
+-    addChunk(acc, chunk.channels, start, chunk.length, plan.windows[k]);
+-  });
+-  return finishDemix(acc, plan.pad, song[0].length);
+-}
+-
+-describe("RoFormer demix", () => {
+-  it("stitches overlapping chunks back into the song", () => {
+-    const frames = Math.round(RF_CHUNK * 5.3);
+-    const song = [0, 1].map((c) => Float32Array.from({ length: frames }, (_, i) => Math.sin(i * (0.01 + c * 0.003))));
+-    const out = identityDemix(song);
+-    let maxErr = 0;
+-    for (let c = 0; c < 2; c++)
+-      for (let i = 0; i < frames; i++) maxErr = Math.max(maxErr, Math.abs(out[c][i] - song[c][i]));
+-    expect(maxErr).toBeLessThan(1e-5);
+-  });
+-
+-  it("keeps MSST's per-batch fades: the first batch fades in, the last batch never fades out", () => {
+-    const plan = demixPlan(RF_CHUNK * 5);
+-    expect(plan.pad).toBe(RF_CHUNK / 2);
+-    expect(plan.starts).toHaveLength(12);
+-    expect(plan.windows[0][0]).toBe(0);
+-    expect(plan.windows[3][RF_CHUNK - 1]).toBe(0);
+-    for (const window of plan.windows.slice(8)) expect(window[RF_CHUNK - 1]).toBe(1);
+-  });
+-});
++import { addChunk, chunkAt, demixPlan, demixSum, finishDemix, padSong } from "@/audio/separation/roformer/demix";
++import { RF_CHUNK } from "@/audio/separation/roformer/spec";
++import { describe, expect, it } from "vitest";
++
++// A model that returns its input: stitching must give back the song.
++function identityDemix(song: Float32Array[], blend: "original" | "smooth" = "original"): Float32Array[] {
++  const plan = demixPlan(song[0].length, blend);
++  const padded = padSong(song, plan.pad);
++  const acc = demixSum(padded[0].length, song.length);
++  plan.starts.forEach((start, k) => {
++    const chunk = chunkAt(padded, start);
++    addChunk(acc, chunk.channels, start, chunk.length, plan.windows[k]);
++  });
++  return finishDemix(acc, plan.pad, song[0].length);
++}
++
++describe("RoFormer demix", () => {
++  it("stitches overlapping chunks back into the song", () => {
++    const frames = Math.round(RF_CHUNK * 5.3);
++    const song = [0, 1].map((c) => Float32Array.from({ length: frames }, (_, i) => Math.sin(i * (0.01 + c * 0.003))));
++    const out = identityDemix(song);
++    let maxErr = 0;
++    for (let c = 0; c < 2; c++)
++      for (let i = 0; i < frames; i++) maxErr = Math.max(maxErr, Math.abs(out[c][i] - song[c][i]));
++    expect(maxErr).toBeLessThan(1e-5);
++  });
++
++  it("keeps MSST's per-batch fades: the first batch fades in, the last batch never fades out", () => {
++    const plan = demixPlan(RF_CHUNK * 5);
++    expect(plan.pad).toBe(RF_CHUNK / 2);
++    expect(plan.starts).toHaveLength(12);
++    expect(plan.windows[0][0]).toBe(0);
++    expect(plan.windows[3][RF_CHUNK - 1]).toBe(0);
++    for (const window of plan.windows.slice(8)) expect(window[RF_CHUNK - 1]).toBe(1);
++  });
++});
++
++describe("Smooth overlap", () => {
++  it.each([1000, RF_CHUNK / 2, RF_CHUNK - 37, RF_CHUNK + 1, RF_CHUNK * 3 + 17])("preserves samples including song ends (%i frames)", frames => {
++    const song = [Float32Array.from({ length: frames }, (_, i) => 0.5 + Math.sin(i * .03) * .4)];
++    const out = identityDemix(song, "smooth");
++    let maxError = 0;
++    for (let i = 0; i < frames; i++) maxError = Math.max(maxError, Math.abs(out[0][i] - song[0][i]));
++    expect(maxError).toBeLessThan(1e-6);
++  });
++  it("uses complementary overlap weights and downweights chunk boundaries", () => {
++    const plan = demixPlan(RF_CHUNK * 3, "smooth");
++    const step = RF_CHUNK / 2;
++    const a = plan.windows[1], b = plan.windows[2];
++    for (let j = 0; j < step; j += 113) expect(a[step+j] + b[j]).toBeCloseTo(1, 6);
++    expect(a[0]).toBe(0);
++    expect(a[step]).toBe(1);
++    expect(a[RF_CHUNK-1]).toBe(0);
++  });
++});
+
+diff --git a/src/stores/separation.ts b/src/stores/separation.ts
+--- a/src/stores/separation.ts
++++ b/src/stores/separation.ts
+@@ -1,284 +1,286 @@
+-import { hashFile } from "@/audio/separation/audio-codec";
+-import { hasCachedModel } from "@/audio/separation/model-cache";
+-import { isModelHostingConfigured, vocalModelFiles } from "@/audio/separation/model-registry";
+-import { cancelSeparationWorker, disposeSeparationWorker } from "@/audio/separation/shared-separation-worker";
+-import { isProjectStemJobKey } from "@/audio/separation/stem-job-liveness";
+-import {
+-  beginLoadingStemJob,
+-  endLoadingStemJob,
+-  isStemJobLoading,
+-  stemCacheHash,
+-  stemJobKey,
+-} from "@/audio/separation/stem-store";
+-import type { SeparationError, SeparationStatus, Stem, UnloadingModel } from "@/audio/separation/types";
+-import { STEM_SLOTS, type StemOrigin, type StemSlot } from "@/domain/stems/stem-slot";
+-import { openProjectIdSnapshot } from "@/lib/open-project-session";
+-import { playableFile, useAudioStore } from "@/stores/audio";
+-import { runSeparation } from "@/stores/separation-run";
+-import { useSettingsStore } from "@/stores/settings";
+-import { type ImportedStemDetails, resolveStems, songKeyFor } from "@/stores/stem-sources";
+-import { nextStemUrls, releaseStemUrls } from "@/stores/stem-urls";
+-import { type StemImportState, commitStemImport, prepareStemImport, removeProjectStem } from "@/stores/stem-import";
+-import { create } from "zustand";
+-
+-interface SeparationState extends StemImportState {
+-  status: SeparationStatus;
+-  progress: { loaded: number; total: number };
+-  unloadingModel: UnloadingModel | null;
+-  error: SeparationError | null;
+-  currentStem: Stem;
+-  otherStem: Exclude<Stem, "original">;
+-  availableStems: Stem[];
+-  modelCached: boolean;
+-  jobKey: string | null;
+-  stemUrls: Partial<Record<Stem, string>>;
+-  stemOrigins: Partial<Record<StemSlot, StemOrigin>>;
+-  stemDetails: Partial<Record<StemSlot, ImportedStemDetails>>;
+-  hostingConfigured: boolean;
+-  /** The song's stems came from a model other than the selected one, such as HTDemucs while the RoFormer is picked. */
+-  stemsFromOtherModel: boolean;
+-}
+-
+-interface SeparationActions {
+-  refreshModelCacheStatus: () => Promise<void>;
+-  refreshForCurrentSource: () => Promise<void>;
+-  separate: () => Promise<void>;
+-  importStem: (slot: StemSlot, file: File) => Promise<boolean>;
+-  acceptPendingImport: () => Promise<boolean>;
+-  cancelPendingImport: () => void;
+-  removeImportedStem: (slot: StemSlot) => Promise<void>;
+-  selectStem: (stem: Stem) => void;
+-  restoreCurrentStem: (stem: Stem) => void;
+-  cancel: () => void;
+-  retry: () => Promise<void>;
+-  dismissError: () => void;
+-  reset: () => void;
+-}
+-
+-let isCancelling = false;
+-let separationRun = 0;
+-let separatingFile: File | null = null;
+-let stemsFile: File | null = null;
+-let refreshRun = 0;
+-
+-function endSeparationRun(): void {
+-  separationRun += 1;
+-}
+-
+-function beginSeparationRun(): () => boolean {
+-  endSeparationRun();
+-  const run = separationRun;
+-  return () => run === separationRun;
+-}
+-
+-function beginRefreshRun(): () => boolean {
+-  refreshRun += 1;
+-  const run = refreshRun;
+-  return () => run === refreshRun;
+-}
+-
+-// A refresh for another song ends the running separation; a refresh for the same song keeps it.
+-function endSeparationOfOtherSong(file: File | null): void {
+-  if (separatingFile === file) return;
+-  endSeparationRun();
+-  separatingFile = null;
+-}
+-
+-const LOG_PREFIX = "[Separation]";
+-const NO_STEMS = {
+-  availableStems: ["original"] as Stem[],
+-  stemUrls: {},
+-  stemOrigins: {},
+-  stemDetails: {},
+-  stemsFromOtherModel: false,
+-};
+-
+-const useSeparationStore = create<SeparationState & SeparationActions>((set, get) => ({
+-  status: "idle",
+-  progress: { loaded: 0, total: 0 },
+-  unloadingModel: null,
+-  error: null,
+-  currentStem: "original",
+-  otherStem: "vocals",
+-  availableStems: ["original"],
+-  modelCached: false,
+-  jobKey: null,
+-  stemUrls: {},
+-  stemOrigins: {},
+-  stemDetails: {},
+-  pendingImport: null,
+-  importError: null,
+-  hostingConfigured: isModelHostingConfigured(),
+-  stemsFromOtherModel: false,
+-
+-  refreshModelCacheStatus: async () => {
+-    const files = vocalModelFiles(useSettingsStore.getState().vocalModelVariant);
+-    if (!files) {
+-      set({ modelCached: false, hostingConfigured: false });
+-      return;
+-    }
+-    const cached = await Promise.all(files.map(hasCachedModel));
+-    set({ modelCached: cached.every(Boolean), hostingConfigured: true });
+-  },
+-
+-  refreshForCurrentSource: async () => {
+-    const isCurrentRun = beginRefreshRun();
+-    const source = useAudioStore.getState().source;
+-    const projectId = openProjectIdSnapshot();
+-    const file = playableFile(source);
+-    endSeparationOfOtherSong(file);
+-    if (file !== stemsFile) {
+-      releaseStemUrls(get().stemUrls);
+-      set({ ...NO_STEMS, jobKey: null });
+-      stemsFile = file;
+-    }
+-    if (!file) {
+-      set({ currentStem: "original", status: "idle" });
+-      return;
+-    }
+-    const variant = useSettingsStore.getState().vocalModelVariant;
+-    try {
+-      const audioHash = await hashFile(file);
+-      const cacheHash = await stemCacheHash(file, audioHash);
+-      const cacheJobKey = stemJobKey(cacheHash, variant);
+-      beginLoadingStemJob(cacheJobKey);
+-      try {
+-        const resolved = await resolveStems(projectId, songKeyFor(source, audioHash), cacheHash, variant);
+-        if (!isCurrentRun()) return;
+-        const stemUrls = nextStemUrls(get().stemUrls, resolved.slots);
+-        const slots = STEM_SLOTS.filter((slot) => resolved.slots[slot]);
+-        const availableStems: Stem[] = ["original", ...slots];
+-        const { currentStem, status } = get();
+-        const busy = separatingFile !== null && (status === "downloading" || status === "processing");
+-        set({
+-          jobKey: resolved.jobKey,
+-          stemsFromOtherModel:
+-            slots.length > 0 && !isProjectStemJobKey(resolved.jobKey) && resolved.jobKey !== cacheJobKey,
+-          availableStems,
+-          stemUrls,
+-          stemOrigins: Object.fromEntries(slots.map((slot) => [slot, resolved.slots[slot]?.origin])),
+-          stemDetails: Object.fromEntries(slots.map((slot) => [slot, resolved.slots[slot]?.details])),
+-          currentStem: availableStems.includes(currentStem) ? currentStem : "original",
+-          ...(busy || status === "error" ? {} : { status: slots.length > 0 ? "ready" : "idle" }),
+-        });
+-      } finally {
+-        endLoadingStemJob(cacheJobKey);
+-      }
+-    } catch (error) {
+-      console.error(LOG_PREFIX, "could not load the stems for this song", error);
+-    }
+-  },
+-
+-  separate: async () => {
+-    if (!get().hostingConfigured) {
+-      set({
+-        status: "error",
+-        error: { code: "no-base-url", message: "Vocal model URL is not configured." },
+-      });
+-      return;
+-    }
+-    const source = useAudioStore.getState().source;
+-    const projectId = openProjectIdSnapshot();
+-    const file = playableFile(source);
+-    if (!file || (STEM_SLOTS.every((slot) => get().stemUrls[slot]) && !get().stemsFromOtherModel)) return;
+-
+-    isCancelling = false;
+-    const isCurrentRun = beginSeparationRun();
+-    separatingFile = file;
+-    try {
+-      const selected = useSettingsStore.getState().vocalModelVariant;
+-      const run = { selected, file, source, projectId, set, get, isCurrentRun, isCancelling: () => isCancelling };
+-      // A failed run is refreshed too: an upgrade that failed leaves the song's stems, and their job key comes back.
+-      if (!(await runSeparation(run)) && !isCurrentRun()) return;
+-      if (isCurrentRun()) separatingFile = null;
+-      if (useAudioStore.getState().source === source) await get().refreshForCurrentSource();
+-    } finally {
+-      if (isCurrentRun()) separatingFile = null;
+-    }
+-  },
+-
+-  importStem: async (slot, file) => {
+-    const ready = await prepareStemImport(slot, file, set);
+-    if (!ready || !(await commitStemImport(slot, file, ready, set))) return false;
+-    await get().refreshForCurrentSource();
+-    return true;
+-  },
+-
+-  acceptPendingImport: async () => {
+-    const pending = get().pendingImport;
+-    if (!pending) return false;
+-    set({ pendingImport: null });
+-    if (!(await commitStemImport(pending.slot, pending.file, pending, set))) return false;
+-    await get().refreshForCurrentSource();
+-    return true;
+-  },
+-
+-  cancelPendingImport: () => set({ pendingImport: null }),
+-
+-  removeImportedStem: async (slot) => {
+-    await removeProjectStem(slot, set);
+-    await get().refreshForCurrentSource();
+-  },
+-
+-  selectStem: (stem) => {
+-    const available = get().availableStems;
+-    if (!available.includes(stem)) return;
+-    set(stem === "original" ? { currentStem: stem } : { currentStem: stem, otherStem: stem });
+-  },
+-
+-  // Called once at boot by usePersistence to seed currentStem from the saved
+-  // project, before useAutoSeparate's source subscription runs
+-  // refreshForCurrentSource. Unlike selectStem this intentionally bypasses the
+-  // availableStems guard, because at restore time the available list hasn't
+-  // been populated yet. refreshForCurrentSource handles eviction by overwriting
+-  // back to "original" when the cached stems are gone.
+-  restoreCurrentStem: (stem) => {
+-    set(stem === "original" ? { currentStem: stem } : { currentStem: stem, otherStem: stem });
+-  },
+-
+-  cancel: () => {
+-    isCancelling = true;
+-    endSeparationRun();
+-    separatingFile = null;
+-    cancelSeparationWorker();
+-    set({ status: "idle", progress: { loaded: 0, total: 0 } });
+-  },
+-
+-  dismissError: () => set({ error: null, status: get().availableStems.length > 1 ? "ready" : "idle" }),
+-
+-  retry: async () => {
+-    set({ error: null });
+-    await get().separate();
+-  },
+-
+-  reset: () => {
+-    endSeparationRun();
+-    separatingFile = null;
+-    stemsFile = null;
+-    refreshRun += 1;
+-    releaseStemUrls(get().stemUrls);
+-    disposeSeparationWorker();
+-    set({
+-      status: "idle",
+-      progress: { loaded: 0, total: 0 },
+-      error: null,
+-      ...NO_STEMS,
+-      currentStem: "original",
+-      otherStem: "vocals",
+-      jobKey: null,
+-      pendingImport: null,
+-      importError: null,
+-    });
+-  },
+-}));
+-
+-function toggledStem(): Stem {
+-  const { currentStem, otherStem } = useSeparationStore.getState();
+-  return currentStem === "original" ? otherStem : "original";
+-}
+-
+-function isStemJobInUse(jobKey: string): boolean {
+-  return jobKey === useSeparationStore.getState().jobKey || isStemJobLoading(jobKey);
+-}
+-
+-export { useSeparationStore, isStemJobInUse, toggledStem };
++import { vocalBenchmarkActive } from "@/audio/separation/roformer/benchmark-lock";
++import { hashFile } from "@/audio/separation/audio-codec";
++import { hasCachedModel } from "@/audio/separation/model-cache";
++import { isModelHostingConfigured, vocalModelFiles } from "@/audio/separation/model-registry";
++import { cancelSeparationWorker, disposeSeparationWorker } from "@/audio/separation/shared-separation-worker";
++import { isProjectStemJobKey } from "@/audio/separation/stem-job-liveness";
++import {
++  beginLoadingStemJob,
++  endLoadingStemJob,
++  isStemJobLoading,
++  stemCacheHash,
++  stemJobKey,
++} from "@/audio/separation/stem-store";
++import type { SeparationError, SeparationStatus, Stem, UnloadingModel } from "@/audio/separation/types";
++import { STEM_SLOTS, type StemOrigin, type StemSlot } from "@/domain/stems/stem-slot";
++import { openProjectIdSnapshot } from "@/lib/open-project-session";
++import { playableFile, useAudioStore } from "@/stores/audio";
++import { runSeparation } from "@/stores/separation-run";
++import { useSettingsStore } from "@/stores/settings";
++import { type ImportedStemDetails, resolveStems, songKeyFor } from "@/stores/stem-sources";
++import { nextStemUrls, releaseStemUrls } from "@/stores/stem-urls";
++import { type StemImportState, commitStemImport, prepareStemImport, removeProjectStem } from "@/stores/stem-import";
++import { create } from "zustand";
++
++interface SeparationState extends StemImportState {
++  status: SeparationStatus;
++  progress: { loaded: number; total: number };
++  unloadingModel: UnloadingModel | null;
++  error: SeparationError | null;
++  currentStem: Stem;
++  otherStem: Exclude<Stem, "original">;
++  availableStems: Stem[];
++  modelCached: boolean;
++  jobKey: string | null;
++  stemUrls: Partial<Record<Stem, string>>;
++  stemOrigins: Partial<Record<StemSlot, StemOrigin>>;
++  stemDetails: Partial<Record<StemSlot, ImportedStemDetails>>;
++  hostingConfigured: boolean;
++  /** The song's stems came from a model other than the selected one, such as HTDemucs while the RoFormer is picked. */
++  stemsFromOtherModel: boolean;
++}
++
++interface SeparationActions {
++  refreshModelCacheStatus: () => Promise<void>;
++  refreshForCurrentSource: () => Promise<void>;
++  separate: () => Promise<void>;
++  importStem: (slot: StemSlot, file: File) => Promise<boolean>;
++  acceptPendingImport: () => Promise<boolean>;
++  cancelPendingImport: () => void;
++  removeImportedStem: (slot: StemSlot) => Promise<void>;
++  selectStem: (stem: Stem) => void;
++  restoreCurrentStem: (stem: Stem) => void;
++  cancel: () => void;
++  retry: () => Promise<void>;
++  dismissError: () => void;
++  reset: () => void;
++}
++
++let isCancelling = false;
++let separationRun = 0;
++let separatingFile: File | null = null;
++let stemsFile: File | null = null;
++let refreshRun = 0;
++
++function endSeparationRun(): void {
++  separationRun += 1;
++}
++
++function beginSeparationRun(): () => boolean {
++  endSeparationRun();
++  const run = separationRun;
++  return () => run === separationRun;
++}
++
++function beginRefreshRun(): () => boolean {
++  refreshRun += 1;
++  const run = refreshRun;
++  return () => run === refreshRun;
++}
++
++// A refresh for another song ends the running separation; a refresh for the same song keeps it.
++function endSeparationOfOtherSong(file: File | null): void {
++  if (separatingFile === file) return;
++  endSeparationRun();
++  separatingFile = null;
++}
++
++const LOG_PREFIX = "[Separation]";
++const NO_STEMS = {
++  availableStems: ["original"] as Stem[],
++  stemUrls: {},
++  stemOrigins: {},
++  stemDetails: {},
++  stemsFromOtherModel: false,
++};
++
++const useSeparationStore = create<SeparationState & SeparationActions>((set, get) => ({
++  status: "idle",
++  progress: { loaded: 0, total: 0 },
++  unloadingModel: null,
++  error: null,
++  currentStem: "original",
++  otherStem: "vocals",
++  availableStems: ["original"],
++  modelCached: false,
++  jobKey: null,
++  stemUrls: {},
++  stemOrigins: {},
++  stemDetails: {},
++  pendingImport: null,
++  importError: null,
++  hostingConfigured: isModelHostingConfigured(),
++  stemsFromOtherModel: false,
++
++  refreshModelCacheStatus: async () => {
++    const files = vocalModelFiles(useSettingsStore.getState().vocalModelVariant);
++    if (!files) {
++      set({ modelCached: false, hostingConfigured: false });
++      return;
++    }
++    const cached = await Promise.all(files.map(hasCachedModel));
++    set({ modelCached: cached.every(Boolean), hostingConfigured: true });
++  },
++
++  refreshForCurrentSource: async () => {
++    const isCurrentRun = beginRefreshRun();
++    const source = useAudioStore.getState().source;
++    const projectId = openProjectIdSnapshot();
++    const file = playableFile(source);
++    endSeparationOfOtherSong(file);
++    if (file !== stemsFile) {
++      releaseStemUrls(get().stemUrls);
++      set({ ...NO_STEMS, jobKey: null });
++      stemsFile = file;
++    }
++    if (!file) {
++      set({ currentStem: "original", status: "idle" });
++      return;
++    }
++    const variant = useSettingsStore.getState().vocalModelVariant;
++    try {
++      const audioHash = await hashFile(file);
++      const cacheHash = await stemCacheHash(file, audioHash);
++      const cacheJobKey = stemJobKey(cacheHash, variant);
++      beginLoadingStemJob(cacheJobKey);
++      try {
++        const resolved = await resolveStems(projectId, songKeyFor(source, audioHash), cacheHash, variant);
++        if (!isCurrentRun()) return;
++        const stemUrls = nextStemUrls(get().stemUrls, resolved.slots);
++        const slots = STEM_SLOTS.filter((slot) => resolved.slots[slot]);
++        const availableStems: Stem[] = ["original", ...slots];
++        const { currentStem, status } = get();
++        const busy = separatingFile !== null && (status === "downloading" || status === "processing");
++        set({
++          jobKey: resolved.jobKey,
++          stemsFromOtherModel:
++            slots.length > 0 && !isProjectStemJobKey(resolved.jobKey) && resolved.jobKey !== cacheJobKey,
++          availableStems,
++          stemUrls,
++          stemOrigins: Object.fromEntries(slots.map((slot) => [slot, resolved.slots[slot]?.origin])),
++          stemDetails: Object.fromEntries(slots.map((slot) => [slot, resolved.slots[slot]?.details])),
++          currentStem: availableStems.includes(currentStem) ? currentStem : "original",
++          ...(busy || status === "error" ? {} : { status: slots.length > 0 ? "ready" : "idle" }),
++        });
++      } finally {
++        endLoadingStemJob(cacheJobKey);
++      }
++    } catch (error) {
++      console.error(LOG_PREFIX, "could not load the stems for this song", error);
++    }
++  },
++
++  separate: async () => {
++    if (vocalBenchmarkActive()) return;
++    if (!get().hostingConfigured) {
++      set({
++        status: "error",
++        error: { code: "no-base-url", message: "Vocal model URL is not configured." },
++      });
++      return;
++    }
++    const source = useAudioStore.getState().source;
++    const projectId = openProjectIdSnapshot();
++    const file = playableFile(source);
++    if (!file || (STEM_SLOTS.every((slot) => get().stemUrls[slot]) && !get().stemsFromOtherModel)) return;
++
++    isCancelling = false;
++    const isCurrentRun = beginSeparationRun();
++    separatingFile = file;
++    try {
++      const selected = useSettingsStore.getState().vocalModelVariant;
++      const run = { selected, file, source, projectId, set, get, isCurrentRun, isCancelling: () => isCancelling };
++      // A failed run is refreshed too: an upgrade that failed leaves the song's stems, and their job key comes back.
++      if (!(await runSeparation(run)) && !isCurrentRun()) return;
++      if (isCurrentRun()) separatingFile = null;
++      if (useAudioStore.getState().source === source) await get().refreshForCurrentSource();
++    } finally {
++      if (isCurrentRun()) separatingFile = null;
++    }
++  },
++
++  importStem: async (slot, file) => {
++    const ready = await prepareStemImport(slot, file, set);
++    if (!ready || !(await commitStemImport(slot, file, ready, set))) return false;
++    await get().refreshForCurrentSource();
++    return true;
++  },
++
++  acceptPendingImport: async () => {
++    const pending = get().pendingImport;
++    if (!pending) return false;
++    set({ pendingImport: null });
++    if (!(await commitStemImport(pending.slot, pending.file, pending, set))) return false;
++    await get().refreshForCurrentSource();
++    return true;
++  },
++
++  cancelPendingImport: () => set({ pendingImport: null }),
++
++  removeImportedStem: async (slot) => {
++    await removeProjectStem(slot, set);
++    await get().refreshForCurrentSource();
++  },
++
++  selectStem: (stem) => {
++    const available = get().availableStems;
++    if (!available.includes(stem)) return;
++    set(stem === "original" ? { currentStem: stem } : { currentStem: stem, otherStem: stem });
++  },
++
++  // Called once at boot by usePersistence to seed currentStem from the saved
++  // project, before useAutoSeparate's source subscription runs
++  // refreshForCurrentSource. Unlike selectStem this intentionally bypasses the
++  // availableStems guard, because at restore time the available list hasn't
++  // been populated yet. refreshForCurrentSource handles eviction by overwriting
++  // back to "original" when the cached stems are gone.
++  restoreCurrentStem: (stem) => {
++    set(stem === "original" ? { currentStem: stem } : { currentStem: stem, otherStem: stem });
++  },
++
++  cancel: () => {
++    isCancelling = true;
++    endSeparationRun();
++    separatingFile = null;
++    cancelSeparationWorker();
++    set({ status: "idle", progress: { loaded: 0, total: 0 } });
++  },
++
++  dismissError: () => set({ error: null, status: get().availableStems.length > 1 ? "ready" : "idle" }),
++
++  retry: async () => {
++    set({ error: null });
++    await get().separate();
++  },
++
++  reset: () => {
++    endSeparationRun();
++    separatingFile = null;
++    stemsFile = null;
++    refreshRun += 1;
++    releaseStemUrls(get().stemUrls);
++    disposeSeparationWorker();
++    set({
++      status: "idle",
++      progress: { loaded: 0, total: 0 },
++      error: null,
++      ...NO_STEMS,
++      currentStem: "original",
++      otherStem: "vocals",
++      jobKey: null,
++      pendingImport: null,
++      importError: null,
++    });
++  },
++}));
++
++function toggledStem(): Stem {
++  const { currentStem, otherStem } = useSeparationStore.getState();
++  return currentStem === "original" ? otherStem : "original";
++}
++
++function isStemJobInUse(jobKey: string): boolean {
++  return jobKey === useSeparationStore.getState().jobKey || isStemJobLoading(jobKey);
++}
++
++export { useSeparationStore, isStemJobInUse, toggledStem };
+
+diff --git a/src/stores/alignment.ts b/src/stores/alignment.ts
+--- a/src/stores/alignment.ts
++++ b/src/stores/alignment.ts
+@@ -1,284 +1,287 @@
+-import { applyAlignedTimings, retimeNewSyllables } from "@braccato/insync/commands/alignment";
+-import type { LyricLine } from "@braccato/insync/line";
+-import { mainTrack, timedSyllables } from "@braccato/insync/line-track";
+-import { create } from "zustand";
+-import { hubertfaAligner } from "@/audio/alignment/hubertfa/hubertfa-aligner";
+-import { areAlignmentAssetsCached, resolveAlignmentAssets } from "@/audio/alignment/hubertfa/model-registry";
+-import type { Aligner } from "@/audio/alignment/types";
+-import { loadVocalsPcm } from "@/audio/alignment/vocals-pcm";
+-import { isModelHostingConfigured } from "@/audio/separation/model-registry";
+-import type { AnchorChain } from "@/domain/alignment/anchor";
+-import { songLanguage } from "@/domain/alignment/language";
+-import { newSyllableGroups, retimeInnerBoundaries } from "@/domain/alignment/syllable-retime";
+-import { sanitizeIntervals } from "@/domain/alignment/words";
+-import { type AlignedJob, alignedLineCount, alignedUpdates, readingsFor } from "@/stores/alignment-jobs";
+-import { alignJob, isAbortError } from "@/stores/alignment-line";
+-import { type AlignTarget, movesExistingWords, planLines, planLyrics, segmentFor } from "@/stores/alignment-plan";
+-import { recordRealignedLines } from "@/stores/alignment-record";
+-import { useProjectStore } from "@/stores/project";
+-import { useSeparationStore } from "@/stores/separation";
+-import { useSettingsStore } from "@/stores/settings";
+-
+-// -- Types --------------------------------------------------------------------
+-
+-type AlignmentStatus = "idle" | "downloading" | "running" | "error";
+-
+-type AlignmentErrorCode = "unavailable" | "needs-vocals" | "needs-model" | "failed";
+-
+-interface AlignmentError {
+-  code: AlignmentErrorCode;
+-  message: string;
+-}
+-
+-interface AlignmentResult {
+-  aligned: number;
+-  /** Lines edited while alignment ran; their new timing was not applied. */
+-  skipped: number;
+-  /** Lines the model couldn't place, split by character count instead. */
+-  fellBack: number;
+-  /** Words with no known pronunciation; their lines fell back. */
+-  unknownWords: string[];
+-  /** Words aligned on a pronunciation guessed from their spelling. */
+-  guessedWords: string[];
+-}
+-
+-interface AlignOptions {
+-  /** Permission to download the alignment model if it isn't cached yet. */
+-  allowDownload?: boolean;
+-  /** Also redo lines that already have word timing, using their current span as the guide. */
+-  realign?: boolean;
+-}
+-
+-interface AlignmentState {
+-  status: AlignmentStatus;
+-  progress: { done: number; total: number };
+-  /** While downloading: the vocal model is freeing GPU memory before this one loads. */
+-  unloadingVocalModel: boolean;
+-  error: AlignmentError | null;
+-  modelCached: boolean;
+-  /** Download size of the selected model and its dictionary, once resolved. */
+-  modelSizeBytes: number | null;
+-}
+-
+-interface AlignmentActions {
+-  /** Aligns the given tracks, or every eligible line when omitted. */
+-  alignLines: (targets?: readonly AlignTarget[], options?: AlignOptions) => Promise<AlignmentResult | null>;
+-  cancel: () => void;
+-  dismissError: () => void;
+-  refreshModelCached: (modelId?: string) => Promise<void>;
+-  /**
+-   * Times the syllables of words split since `before`, when the model is
+-   * already loaded. Only the boundaries inside each split word move.
+-   */
+-  retimeNewSyllables: (before: readonly LyricLine[]) => Promise<void>;
+-}
+-
+-// -- Constants ----------------------------------------------------------------
+-
+-const LOG_PREFIX = "[alignment]";
+-
+-// -- State --------------------------------------------------------------------
+-
+-let controller: AbortController | null = null;
+-
+-// -- Functions ----------------------------------------------------------------
+-
+-// Auto-align shares the vocal separation model's host; without one it's hidden.
+-function isAutoAlignAvailable(): boolean {
+-  return isModelHostingConfigured();
+-}
+-
+-function fail(set: (partial: Partial<AlignmentState>) => void, code: AlignmentErrorCode, message: string): null {
+-  set({ status: "error", error: { code, message }, progress: { done: 0, total: 0 } });
+-  return null;
+-}
+-
+-// -- Store --------------------------------------------------------------------
+-
+-const useAlignmentStore = create<AlignmentState & AlignmentActions>((set, get) => ({
+-  status: "idle",
+-  progress: { done: 0, total: 0 },
+-  unloadingVocalModel: false,
+-  error: null,
+-  modelCached: false,
+-  modelSizeBytes: null,
+-
+-  refreshModelCached: async (modelId) => {
+-    const assets = await resolveAlignmentAssets(modelId ?? useSettingsStore.getState().alignmentModelId);
+-    set({ modelCached: await areAlignmentAssetsCached(assets), modelSizeBytes: assets?.approxBytes ?? null });
+-  },
+-
+-  dismissError: () => {
+-    if (get().status === "error") set({ status: "idle", error: null });
+-  },
+-
+-  alignLines: async (targets, options = {}) => {
+-    const status = get().status;
+-    if (status === "running" || status === "downloading") return null;
+-    const aligner: Aligner = hubertfaAligner;
+-    const project = useProjectStore.getState();
+-    const planned = planLines(project.lines, targets, options.realign ?? false);
+-    if (planned.length === 0) return { aligned: 0, skipped: 0, fellBack: 0, unknownWords: [], guessedWords: [] };
+-    // Claims the run and makes it cancellable before the first await.
+-    set({ status: "downloading", error: null, progress: { done: 0, total: 0 }, unloadingVocalModel: false });
+-    controller = new AbortController();
+-    const { signal } = controller;
+-    // One model for the whole run, even if the setting changes while it starts.
+-    const modelId = useSettingsStore.getState().alignmentModelId;
+-
+-    try {
+-      const assets = await resolveAlignmentAssets(modelId);
+-      if (!assets) return fail(set, "unavailable", "Auto-align isn't available on this deployment.");
+-      const { reading, japanese } = readingsFor(project, planned);
+-      const vocalsUrl = useSeparationStore.getState().stemUrls.vocals;
+-      if (!vocalsUrl) {
+-        return fail(
+-          set,
+-          "needs-vocals",
+-          "Separate the vocals first. Alignment on the full mix is less accurate than tapping by hand.",
+-        );
+-      }
+-      if (!options.allowDownload && !(await areAlignmentAssetsCached(assets))) {
+-        return fail(set, "needs-model", "Auto-align needs a one-time model download.");
+-      }
+-      signal.throwIfAborted();
+-      await aligner.prepare((loaded, total) => set({ progress: { done: loaded, total } }), signal, {
+-        japanese,
+-        modelId,
+-        onUnloadingVocalModel: (unloadingVocalModel) => set({ unloadingVocalModel }),
+-      });
+-      set({ status: "running", modelCached: true, progress: { done: 0, total: planned.length } });
+-      const pcm = await loadVocalsPcm(vocalsUrl);
+-      const jobs: AlignedJob[] = [];
+-      const unknownWords = new Set<string>();
+-      const guessedWords = new Set<string>();
+-      let fellBack = 0;
+-
+-      const anchors = songLanguage(project.metadata.language, project.lines) === "en";
+-      const smooth = useSettingsStore.getState().smoothAlignedWords;
+-      let chain: AnchorChain | null = null;
+-      for (const [index, plan] of planned.entries()) {
+-        signal.throwIfAborted();
+-        // react-doctor-disable-next-line react-doctor/async-await-in-loop -- lines align in order: each may anchor on the one before
+-        const { result, timings, ...next } = await alignJob(
+-          plan,
+-          { aligner, pcm, reading, signal, anchors, smooth },
+-          chain,
+-        );
+-        chain = next.chain;
+-        for (const word of result.unknownWords) unknownWords.add(word);
+-        for (const word of result.guessedWords) guessedWords.add(word);
+-        if (timings) {
+-          if (result.fellBack) fellBack++;
+-          jobs.push({ plan, words: timings });
+-        }
+-        set({ progress: { done: index + 1, total: planned.length } });
+-      }
+-
+-      signal.throwIfAborted();
+-      const latest = useProjectStore.getState();
+-      // Another project can share line ids and text (a duplicate, a re-import); this run's timing isn't its.
+-      if (latest.projectSession !== project.projectSession) throw new DOMException("Project changed", "AbortError");
+-      const currentById = new Map(latest.lines.map((l) => [l.id, l]));
+-      const applicable = alignedUpdates(jobs, currentById);
+-      if (applicable.length > 0) {
+-        latest.commit(applyAlignedTimings(applicable));
+-        // Shared group copies change in the same write; linked siblings may be replaced with their timing unchanged.
+-        recordRealignedLines(currentById, aligner.model());
+-        // Lines are tapped in Line mode; once they have word timing, refine words.
+-        latest.setGranularity("word");
+-      }
+-      set({ status: "idle", progress: { done: 0, total: 0 } });
+-      return {
+-        aligned: applicable.length,
+-        skipped: alignedLineCount(jobs) - applicable.length,
+-        fellBack,
+-        unknownWords: [...unknownWords],
+-        guessedWords: [...guessedWords],
+-      };
+-    } catch (err) {
+-      if (isAbortError(err) || signal.aborted) {
+-        set({ status: "idle", progress: { done: 0, total: 0 } });
+-        return null;
+-      }
+-      return fail(set, "failed", (err as Error).message);
+-    } finally {
+-      // Free the model (and its GPU memory) between runs unless asked to keep it; the download stays cached.
+-      if (get().status !== "idle" || !useSettingsStore.getState().keepAlignmentModelLoaded) aligner.release();
+-      if (controller?.signal === signal) controller = null;
+-    }
+-  },
+-
+-  retimeNewSyllables: async (before) => {
+-    const status = get().status;
+-    if (status === "running" || status === "downloading") return;
+-    const aligner: Aligner = hubertfaAligner;
+-    const project = useProjectStore.getState();
+-    if (project.lines === before) return;
+-    // The split's own history step, which the new timing joins if nothing has happened since.
+-    const step = project.history[project.historyIndex];
+-    const beforeById = new Map(before.map((line) => [line.id, line]));
+-    const groupsOf = new Map(
+-      project.lines.flatMap((line) => {
+-        const previous = beforeById.get(line.id);
+-        const was = previous && timedSyllables(mainTrack(previous));
+-        const words = timedSyllables(mainTrack(line));
+-        const groups = words.length > 0 && words !== was ? newSyllableGroups(was, words) : [];
+-        return groups.length > 0 ? [[line.id, groups] as const] : [];
+-      }),
+-    );
+-    const planned = planLyrics(project.lines, [...groupsOf.keys()]);
+-    const { reading, japanese } = readingsFor(project, planned);
+-    const vocalsUrl = useSeparationStore.getState().stemUrls.vocals;
+-    const modelId = useSettingsStore.getState().alignmentModelId;
+-    // A split never starts a model load; this only runs with one kept in memory.
+-    if (planned.length === 0 || !vocalsUrl || !aligner.isLoaded({ japanese, modelId })) return;
+-    set({ status: "running", error: null, progress: { done: 0, total: planned.length } });
+-    controller = new AbortController();
+-    const { signal } = controller;
+-    try {
+-      const pcm = await loadVocalsPcm(vocalsUrl);
+-      const retimed: AlignedJob[] = [];
+-      for (const plan of planned) {
+-        signal.throwIfAborted();
+-        const { segment, window } = segmentFor(plan, reading, pcm);
+-        // react-doctor-disable-next-line react-doctor/async-await-in-loop -- the worker aligns one line at a time, and cancel follows each line
+-        const result = await aligner.align(segment, signal);
+-        const intervals = sanitizeIntervals(result.intervals, window);
+-        const groups = groupsOf.get(plan.line.id) ?? [];
+-        if (!result.fellBack) {
+-          retimed.push({ plan, words: retimeInnerBoundaries(plan.existing!, groups, intervals) });
+-        }
+-        set({ progress: { done: planned.indexOf(plan) + 1, total: planned.length } });
+-      }
+-      signal.throwIfAborted();
+-      const latest = useProjectStore.getState();
+-      if (latest.projectSession !== project.projectSession) return;
+-      const currentById = new Map(latest.lines.map((l) => [l.id, l]));
+-      const applicable = alignedUpdates(retimed, currentById, movesExistingWords);
+-      // Part of the split, so one undo takes back both; anything done since leaves the split as it was.
+-      if (latest.isCurrentStep(step) && applicable.length > 0) latest.commit(retimeNewSyllables(applicable), "amend");
+-    } catch (err) {
+-      if (!isAbortError(err) && !signal.aborted) {
+-        console.warn(`${LOG_PREFIX} could not time the new syllables`, err);
+-        aligner.release();
+-      }
+-    } finally {
+-      set({ status: "idle", progress: { done: 0, total: 0 } });
+-      if (!useSettingsStore.getState().keepAlignmentModelLoaded) aligner.release();
+-      if (controller?.signal === signal) controller = null;
+-    }
+-  },
+-
+-  cancel: () => controller?.abort(),
+-}));
+-
+-// A model kept loaded is freed once the setting is turned off, unless a run is using it.
+-useSettingsStore.subscribe((s, prev) => {
+-  if (prev.keepAlignmentModelLoaded && !s.keepAlignmentModelLoaded && !controller) hubertfaAligner.release();
+-});
+-
+-// -- Exports ------------------------------------------------------------------
+-
+-export type { AlignmentError, AlignmentErrorCode };
+-export { isAutoAlignAvailable, useAlignmentStore };
++import { vocalBenchmarkActive } from "@/audio/separation/roformer/benchmark-lock";
++import { applyAlignedTimings, retimeNewSyllables } from "@braccato/insync/commands/alignment";
++import type { LyricLine } from "@braccato/insync/line";
++import { mainTrack, timedSyllables } from "@braccato/insync/line-track";
++import { create } from "zustand";
++import { hubertfaAligner } from "@/audio/alignment/hubertfa/hubertfa-aligner";
++import { areAlignmentAssetsCached, resolveAlignmentAssets } from "@/audio/alignment/hubertfa/model-registry";
++import type { Aligner } from "@/audio/alignment/types";
++import { loadVocalsPcm } from "@/audio/alignment/vocals-pcm";
++import { isModelHostingConfigured } from "@/audio/separation/model-registry";
++import type { AnchorChain } from "@/domain/alignment/anchor";
++import { songLanguage } from "@/domain/alignment/language";
++import { newSyllableGroups, retimeInnerBoundaries } from "@/domain/alignment/syllable-retime";
++import { sanitizeIntervals } from "@/domain/alignment/words";
++import { type AlignedJob, alignedLineCount, alignedUpdates, readingsFor } from "@/stores/alignment-jobs";
++import { alignJob, isAbortError } from "@/stores/alignment-line";
++import { type AlignTarget, movesExistingWords, planLines, planLyrics, segmentFor } from "@/stores/alignment-plan";
++import { recordRealignedLines } from "@/stores/alignment-record";
++import { useProjectStore } from "@/stores/project";
++import { useSeparationStore } from "@/stores/separation";
++import { useSettingsStore } from "@/stores/settings";
++
++// -- Types --------------------------------------------------------------------
++
++type AlignmentStatus = "idle" | "downloading" | "running" | "error";
++
++type AlignmentErrorCode = "unavailable" | "needs-vocals" | "needs-model" | "failed";
++
++interface AlignmentError {
++  code: AlignmentErrorCode;
++  message: string;
++}
++
++interface AlignmentResult {
++  aligned: number;
++  /** Lines edited while alignment ran; their new timing was not applied. */
++  skipped: number;
++  /** Lines the model couldn't place, split by character count instead. */
++  fellBack: number;
++  /** Words with no known pronunciation; their lines fell back. */
++  unknownWords: string[];
++  /** Words aligned on a pronunciation guessed from their spelling. */
++  guessedWords: string[];
++}
++
++interface AlignOptions {
++  /** Permission to download the alignment model if it isn't cached yet. */
++  allowDownload?: boolean;
++  /** Also redo lines that already have word timing, using their current span as the guide. */
++  realign?: boolean;
++}
++
++interface AlignmentState {
++  status: AlignmentStatus;
++  progress: { done: number; total: number };
++  /** While downloading: the vocal model is freeing GPU memory before this one loads. */
++  unloadingVocalModel: boolean;
++  error: AlignmentError | null;
++  modelCached: boolean;
++  /** Download size of the selected model and its dictionary, once resolved. */
++  modelSizeBytes: number | null;
++}
++
++interface AlignmentActions {
++  /** Aligns the given tracks, or every eligible line when omitted. */
++  alignLines: (targets?: readonly AlignTarget[], options?: AlignOptions) => Promise<AlignmentResult | null>;
++  cancel: () => void;
++  dismissError: () => void;
++  refreshModelCached: (modelId?: string) => Promise<void>;
++  /**
++   * Times the syllables of words split since `before`, when the model is
++   * already loaded. Only the boundaries inside each split word move.
++   */
++  retimeNewSyllables: (before: readonly LyricLine[]) => Promise<void>;
++}
++
++// -- Constants ----------------------------------------------------------------
++
++const LOG_PREFIX = "[alignment]";
++
++// -- State --------------------------------------------------------------------
++
++let controller: AbortController | null = null;
++
++// -- Functions ----------------------------------------------------------------
++
++// Auto-align shares the vocal separation model's host; without one it's hidden.
++function isAutoAlignAvailable(): boolean {
++  return isModelHostingConfigured();
++}
++
++function fail(set: (partial: Partial<AlignmentState>) => void, code: AlignmentErrorCode, message: string): null {
++  set({ status: "error", error: { code, message }, progress: { done: 0, total: 0 } });
++  return null;
++}
++
++// -- Store --------------------------------------------------------------------
++
++const useAlignmentStore = create<AlignmentState & AlignmentActions>((set, get) => ({
++  status: "idle",
++  progress: { done: 0, total: 0 },
++  unloadingVocalModel: false,
++  error: null,
++  modelCached: false,
++  modelSizeBytes: null,
++
++  refreshModelCached: async (modelId) => {
++    const assets = await resolveAlignmentAssets(modelId ?? useSettingsStore.getState().alignmentModelId);
++    set({ modelCached: await areAlignmentAssetsCached(assets), modelSizeBytes: assets?.approxBytes ?? null });
++  },
++
++  dismissError: () => {
++    if (get().status === "error") set({ status: "idle", error: null });
++  },
++
++  alignLines: async (targets, options = {}) => {
++    if (vocalBenchmarkActive()) return null;
++    const status = get().status;
++    if (status === "running" || status === "downloading") return null;
++    const aligner: Aligner = hubertfaAligner;
++    const project = useProjectStore.getState();
++    const planned = planLines(project.lines, targets, options.realign ?? false);
++    if (planned.length === 0) return { aligned: 0, skipped: 0, fellBack: 0, unknownWords: [], guessedWords: [] };
++    // Claims the run and makes it cancellable before the first await.
++    set({ status: "downloading", error: null, progress: { done: 0, total: 0 }, unloadingVocalModel: false });
++    controller = new AbortController();
++    const { signal } = controller;
++    // One model for the whole run, even if the setting changes while it starts.
++    const modelId = useSettingsStore.getState().alignmentModelId;
++
++    try {
++      const assets = await resolveAlignmentAssets(modelId);
++      if (!assets) return fail(set, "unavailable", "Auto-align isn't available on this deployment.");
++      const { reading, japanese } = readingsFor(project, planned);
++      const vocalsUrl = useSeparationStore.getState().stemUrls.vocals;
++      if (!vocalsUrl) {
++        return fail(
++          set,
++          "needs-vocals",
++          "Separate the vocals first. Alignment on the full mix is less accurate than tapping by hand.",
++        );
++      }
++      if (!options.allowDownload && !(await areAlignmentAssetsCached(assets))) {
++        return fail(set, "needs-model", "Auto-align needs a one-time model download.");
++      }
++      signal.throwIfAborted();
++      await aligner.prepare((loaded, total) => set({ progress: { done: loaded, total } }), signal, {
++        japanese,
++        modelId,
++        onUnloadingVocalModel: (unloadingVocalModel) => set({ unloadingVocalModel }),
++      });
++      set({ status: "running", modelCached: true, progress: { done: 0, total: planned.length } });
++      const pcm = await loadVocalsPcm(vocalsUrl);
++      const jobs: AlignedJob[] = [];
++      const unknownWords = new Set<string>();
++      const guessedWords = new Set<string>();
++      let fellBack = 0;
++
++      const anchors = songLanguage(project.metadata.language, project.lines) === "en";
++      const smooth = useSettingsStore.getState().smoothAlignedWords;
++      let chain: AnchorChain | null = null;
++      for (const [index, plan] of planned.entries()) {
++        signal.throwIfAborted();
++        // react-doctor-disable-next-line react-doctor/async-await-in-loop -- lines align in order: each may anchor on the one before
++        const { result, timings, ...next } = await alignJob(
++          plan,
++          { aligner, pcm, reading, signal, anchors, smooth },
++          chain,
++        );
++        chain = next.chain;
++        for (const word of result.unknownWords) unknownWords.add(word);
++        for (const word of result.guessedWords) guessedWords.add(word);
++        if (timings) {
++          if (result.fellBack) fellBack++;
++          jobs.push({ plan, words: timings });
++        }
++        set({ progress: { done: index + 1, total: planned.length } });
++      }
++
++      signal.throwIfAborted();
++      const latest = useProjectStore.getState();
++      // Another project can share line ids and text (a duplicate, a re-import); this run's timing isn't its.
++      if (latest.projectSession !== project.projectSession) throw new DOMException("Project changed", "AbortError");
++      const currentById = new Map(latest.lines.map((l) => [l.id, l]));
++      const applicable = alignedUpdates(jobs, currentById);
++      if (applicable.length > 0) {
++        latest.commit(applyAlignedTimings(applicable));
++        // Shared group copies change in the same write; linked siblings may be replaced with their timing unchanged.
++        recordRealignedLines(currentById, aligner.model());
++        // Lines are tapped in Line mode; once they have word timing, refine words.
++        latest.setGranularity("word");
++      }
++      set({ status: "idle", progress: { done: 0, total: 0 } });
++      return {
++        aligned: applicable.length,
++        skipped: alignedLineCount(jobs) - applicable.length,
++        fellBack,
++        unknownWords: [...unknownWords],
++        guessedWords: [...guessedWords],
++      };
++    } catch (err) {
++      if (isAbortError(err) || signal.aborted) {
++        set({ status: "idle", progress: { done: 0, total: 0 } });
++        return null;
++      }
++      return fail(set, "failed", (err as Error).message);
++    } finally {
++      // Free the model (and its GPU memory) between runs unless asked to keep it; the download stays cached.
++      if (get().status !== "idle" || !useSettingsStore.getState().keepAlignmentModelLoaded) aligner.release();
++      if (controller?.signal === signal) controller = null;
++    }
++  },
++
++  retimeNewSyllables: async (before) => {
++    if (vocalBenchmarkActive()) return;
++    const status = get().status;
++    if (status === "running" || status === "downloading") return;
++    const aligner: Aligner = hubertfaAligner;
++    const project = useProjectStore.getState();
++    if (project.lines === before) return;
++    // The split's own history step, which the new timing joins if nothing has happened since.
++    const step = project.history[project.historyIndex];
++    const beforeById = new Map(before.map((line) => [line.id, line]));
++    const groupsOf = new Map(
++      project.lines.flatMap((line) => {
++        const previous = beforeById.get(line.id);
++        const was = previous && timedSyllables(mainTrack(previous));
++        const words = timedSyllables(mainTrack(line));
++        const groups = words.length > 0 && words !== was ? newSyllableGroups(was, words) : [];
++        return groups.length > 0 ? [[line.id, groups] as const] : [];
++      }),
++    );
++    const planned = planLyrics(project.lines, [...groupsOf.keys()]);
++    const { reading, japanese } = readingsFor(project, planned);
++    const vocalsUrl = useSeparationStore.getState().stemUrls.vocals;
++    const modelId = useSettingsStore.getState().alignmentModelId;
++    // A split never starts a model load; this only runs with one kept in memory.
++    if (planned.length === 0 || !vocalsUrl || !aligner.isLoaded({ japanese, modelId })) return;
++    set({ status: "running", error: null, progress: { done: 0, total: planned.length } });
++    controller = new AbortController();
++    const { signal } = controller;
++    try {
++      const pcm = await loadVocalsPcm(vocalsUrl);
++      const retimed: AlignedJob[] = [];
++      for (const plan of planned) {
++        signal.throwIfAborted();
++        const { segment, window } = segmentFor(plan, reading, pcm);
++        // react-doctor-disable-next-line react-doctor/async-await-in-loop -- the worker aligns one line at a time, and cancel follows each line
++        const result = await aligner.align(segment, signal);
++        const intervals = sanitizeIntervals(result.intervals, window);
++        const groups = groupsOf.get(plan.line.id) ?? [];
++        if (!result.fellBack) {
++          retimed.push({ plan, words: retimeInnerBoundaries(plan.existing!, groups, intervals) });
++        }
++        set({ progress: { done: planned.indexOf(plan) + 1, total: planned.length } });
++      }
++      signal.throwIfAborted();
++      const latest = useProjectStore.getState();
++      if (latest.projectSession !== project.projectSession) return;
++      const currentById = new Map(latest.lines.map((l) => [l.id, l]));
++      const applicable = alignedUpdates(retimed, currentById, movesExistingWords);
++      // Part of the split, so one undo takes back both; anything done since leaves the split as it was.
++      if (latest.isCurrentStep(step) && applicable.length > 0) latest.commit(retimeNewSyllables(applicable), "amend");
++    } catch (err) {
++      if (!isAbortError(err) && !signal.aborted) {
++        console.warn(`${LOG_PREFIX} could not time the new syllables`, err);
++        aligner.release();
++      }
++    } finally {
++      set({ status: "idle", progress: { done: 0, total: 0 } });
++      if (!useSettingsStore.getState().keepAlignmentModelLoaded) aligner.release();
++      if (controller?.signal === signal) controller = null;
++    }
++  },
++
++  cancel: () => controller?.abort(),
++}));
++
++// A model kept loaded is freed once the setting is turned off, unless a run is using it.
++useSettingsStore.subscribe((s, prev) => {
++  if (prev.keepAlignmentModelLoaded && !s.keepAlignmentModelLoaded && !controller) hubertfaAligner.release();
++});
++
++// -- Exports ------------------------------------------------------------------
++
++export type { AlignmentError, AlignmentErrorCode };
++export { isAutoAlignAvailable, useAlignmentStore };
+
+diff --git a/src/audio/separation/roformer/benchmark-lock.ts b/src/audio/separation/roformer/benchmark-lock.ts
+new file mode 100644
+--- /dev/null
++++ b/src/audio/separation/roformer/benchmark-lock.ts
+@@ -0,0 +1,7 @@
++let active = false;
++export function vocalBenchmarkActive() { return active; }
++export function claimVocalBenchmark() {
++  if (active) throw new Error("A vocal benchmark is already running.");
++  active = true;
++  return () => { active = false; };
++}
+
+diff --git a/src/audio/separation/roformer/quality-metrics.ts b/src/audio/separation/roformer/quality-metrics.ts
+new file mode 100644
+--- /dev/null
++++ b/src/audio/separation/roformer/quality-metrics.ts
+@@ -0,0 +1,29 @@
++/** Scale-invariant SDR against a sample-aligned, clean vocal reference. Higher is better. */
++export function siSdr(estimate: readonly Float32Array[], reference: readonly Float32Array[]): number | null {
++  if (!estimate.length || estimate.length !== reference.length) return null;
++  let target = 0, dot = 0, predicted = 0;
++  for (let c = 0; c < reference.length; c++) {
++    if (estimate[c].length !== reference[c].length || !reference[c].length) return null;
++    for (let i = 0; i < reference[c].length; i++) {
++      const x = reference[c][i], y = estimate[c][i];
++      if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
++      target += x*x; dot += x*y; predicted += y*y;
++    }
++  }
++  if (target <= 1e-12 || predicted <= 1e-12 || dot === 0) return null;
++  const projection = dot*dot/target;
++  return 10 * Math.log10(projection / Math.max(predicted-projection, 1e-12));
++}
++export function rmsDifference(a: readonly Float32Array[], b: readonly Float32Array[]): number | null {
++  if (a.length !== b.length) return null;
++  let sum = 0, count = 0;
++  for (let c = 0; c < a.length; c++) {
++    if (a[c].length !== b[c].length) return null;
++    for (let i = 0; i < a[c].length; i++) {
++      const d = a[c][i] - b[c][i];
++      if (!Number.isFinite(d)) return null;
++      sum += d*d; count++;
++    }
++  }
++  return count ? Math.sqrt(sum/count) : null;
++}
+
+diff --git a/src/audio/separation/roformer/quality-metrics.test.ts b/src/audio/separation/roformer/quality-metrics.test.ts
+new file mode 100644
+--- /dev/null
++++ b/src/audio/separation/roformer/quality-metrics.test.ts
+@@ -0,0 +1,16 @@
++import { describe, expect, it } from "vitest";
++import { rmsDifference, siSdr } from "./quality-metrics";
++describe("Vocal benchmark metrics", () => {
++  it("rewards a clean scaled signal over a noisy one", () => {
++    const clean = [new Float32Array([1,-1,1,-1])];
++    const scaled = [new Float32Array([.5,-.5,.5,-.5])];
++    const noisy = [new Float32Array([.5,-.5,.75,-.25])];
++    expect(siSdr(scaled, clean)!).toBeGreaterThan(siSdr(noisy, clean)!);
++    expect(rmsDifference(clean, clean)).toBe(0);
++    expect(rmsDifference(clean, scaled)).toBe(.5);
++  });
++  it("rejects mismatched and silent references", () => {
++    expect(siSdr([new Float32Array([1])], [new Float32Array([0])])).toBeNull();
++    expect(rmsDifference([new Float32Array([1])], [new Float32Array([1,2])])).toBeNull();
++  });
++});
+
+diff --git a/src/audio/separation/roformer/benchmark.ts b/src/audio/separation/roformer/benchmark.ts
+new file mode 100644
+--- /dev/null
++++ b/src/audio/separation/roformer/benchmark.ts
+@@ -0,0 +1,98 @@
++import { decodeFileToFloat32, TARGET_SAMPLE_RATE } from "@/audio/separation/audio-codec";
++import { encodeWavOffThread } from "@/audio/pcm-worker-host";
++import { nativeModelsEnabled } from "@/audio/native-model-runtime";
++import { releaseIdleRoformer, disposeSeparationWorker } from "@/audio/separation/shared-separation-worker";
++import { alignmentWorkerEnded, hubertfaAligner } from "@/audio/alignment/hubertfa/hubertfa-aligner";
++import { useSeparationStore } from "@/stores/separation";
++import { useAlignmentStore } from "@/stores/alignment";
++import { RoformerWorker } from "./worker-host";
++import { claimVocalBenchmark } from "./benchmark-lock";
++import { rmsDifference, siSdr } from "./quality-metrics";
++
++export type BenchmarkResult = {
++  label: string; seconds?: number; loadSeconds?: number; sdr?: number | null;
++  difference?: number | null; wav?: Blob; error?: string;
++};
++export async function benchmarkVocals(file: File, referenceFile: File | undefined, startSeconds: number,
++  signal: AbortSignal, onStatus: (s: string) => void, onResult: (r: BenchmarkResult) => void) {
++  const sep = useSeparationStore.getState().status;
++  const align = useAlignmentStore.getState().status;
++  if (sep === "processing" || sep === "downloading" || align === "running" || align === "downloading")
++    throw new Error("Finish vocal separation or alignment before testing.");
++  const unlock = claimVocalBenchmark();
++  try {
++    if (!(await nativeModelsEnabled())) throw new Error("Turn on native model acceleration and restart Composer before running the comparison.");
++    if (file.size > 100*1024*1024 || (referenceFile && referenceFile.size > 100*1024*1024))
++      throw new Error("Use audio files under 100 MB.");
++    signal.throwIfAborted();
++    onStatus("Decoding test audio…");
++    const audio = await decodeFileToFloat32(file);
++    const start = Math.floor(startSeconds * TARGET_SAMPLE_RATE);
++    const end = Math.min(audio.numFrames, start + 16*TARGET_SAMPLE_RATE);
++    if (start < 0 || end-start < TARGET_SAMPLE_RATE) throw new Error("Choose a start time with at least one second of audio remaining.");
++    const channels = audio.channels.map(c => c.slice(start, end));
++    let reference: Float32Array[] | undefined;
++    if (referenceFile) {
++      const decoded = await decodeFileToFloat32(referenceFile);
++      if (decoded.numFrames < end) throw new Error("The reference must cover the same interval and be sample-aligned.");
++      reference = decoded.channels.map(c => c.slice(start,end));
++    }
++    signal.throwIfAborted();
++    await releaseIdleRoformer();
++    disposeSeparationWorker();
++    hubertfaAligner.release();
++    await alignmentWorkerEnded();
++    signal.throwIfAborted();
++    let smoothWeb: Float32Array[] | undefined;
++    for (const backend of ["webgpu", "native"] as const) {
++      signal.throwIfAborted();
++      const worker = new RoformerWorker(backend);
++      const modes = backend === "webgpu" ? ["original","smooth"] as const : ["smooth"] as const;
++      const cancel = () => worker.cancel();
++      signal.addEventListener("abort", cancel, { once: true });
++      try {
++        const loadStart = performance.now();
++        onStatus(backend === "webgpu" ? "Loading WebView2 WebGPU models…" : "Loading native DirectML models…");
++        let loadSeconds: number;
++        try {
++          await worker.init((done,total) => onStatus(`${backend}: loading ${Math.round(100*done/Math.max(total,1))}%`));
++          loadSeconds = (performance.now()-loadStart)/1000;
++        } catch (error) {
++          signal.throwIfAborted();
++          onResult({ label: backend === "native" ? "Native DirectML" : "WebView2 WebGPU", error: String(error) });
++          continue;
++        }
++        for (const blend of modes) {
++          signal.throwIfAborted();
++          const label = backend === "native" ? "Native DirectML · smooth" : "WebView2 WebGPU · " + blend;
++          try {
++            onStatus(label + " · processing");
++            const at = performance.now();
++            const result = await worker.process({ channels, totalFrames: end-start, blend,
++              onProgress: (done,total) => onStatus(`${label} · ${done}/${total} chunks`) });
++            const seconds = (performance.now()-at)/1000;
++            signal.throwIfAborted();
++            if (result.vocals.some(c => c.length !== end-start || c.some(x => !Number.isFinite(x)))) throw new Error("Invalid vocal output");
++            const sdr = reference ? siSdr(result.vocals, reference) : undefined;
++            const difference = backend === "native" && smoothWeb ? rmsDifference(smoothWeb,result.vocals) : undefined;
++            if (backend === "webgpu" && blend === "smooth") smoothWeb = result.vocals;
++            const wav = await encodeWavOffThread(result.vocals.map(c => c.slice()), TARGET_SAMPLE_RATE);
++            signal.throwIfAborted();
++            onResult({label, seconds, loadSeconds, sdr, difference, wav});
++          } catch (error) {
++            signal.throwIfAborted();
++            onResult({label, error: String(error)});
++            break;
++          }
++        }
++      } finally {
++        signal.removeEventListener("abort", cancel);
++        worker.dispose();
++        // Let the previous engine release its allocations before starting another.
++        await worker.settled();
++      }
++    }
++    signal.throwIfAborted();
++    onStatus("Comparison complete");
++  } finally { unlock(); }
++}
+
+diff --git a/src/ui/settings/vocal-benchmark.tsx b/src/ui/settings/vocal-benchmark.tsx
+new file mode 100644
+--- /dev/null
++++ b/src/ui/settings/vocal-benchmark.tsx
+@@ -0,0 +1,70 @@
++import { useEffect, useRef, useState } from "react";
++import { Button } from "@/ui/button";
++import { benchmarkVocals, type BenchmarkResult } from "@/audio/separation/roformer/benchmark";
++
++type Row = Omit<BenchmarkResult, "wav"> & { url?: string };
++export function VocalBenchmark({ enabled }: { enabled: boolean }) {
++  const [file, setFile] = useState<File>();
++  const [reference, setReference] = useState<File>();
++  const [offset, setOffset] = useState("0");
++  const [running, setRunning] = useState(false);
++  const [status, setStatus] = useState("");
++  const [rows, setRows] = useState<Row[]>([]);
++  const control = useRef<AbortController | null>(null);
++  const urls = useRef<string[]>([]);
++  useEffect(() => () => {
++    control.current?.abort();
++    for (const url of urls.current) URL.revokeObjectURL(url);
++    urls.current = [];
++  }, []);
++  async function run() {
++    if (!file || control.current) return;
++    const start = Number(offset);
++    if (!Number.isFinite(start) || start < 0) { setStatus("Enter a valid start time."); return; }
++    for (const url of urls.current) URL.revokeObjectURL(url);
++    urls.current = [];
++    setRows([]);
++    const controller = new AbortController();
++    control.current = controller;
++    setRunning(true);
++    try {
++      await benchmarkVocals(file, reference, start, controller.signal, setStatus, result => {
++        if (controller.signal.aborted) return;
++        const {wav, ...rest} = result;
++        const url = wav ? URL.createObjectURL(wav) : undefined;
++        if (url) urls.current.push(url);
++        setRows(prev => [...prev,{...rest,url}]);
++      });
++    } catch (error) { setStatus(controller.signal.aborted ? "Cancelled" : String(error)); }
++    finally { control.current = null; setRunning(false); }
++  }
++  return <div className="rounded-xl border border-(--divider) p-3 my-3 space-y-3">
++    <div className="text-sm font-medium">Vocal separation comparison (experimental)</div>
++    <p className="text-xs text-(--muted)">Runs the same 16-second excerpt through original WebGPU blending, smooth WebGPU blending and native DirectML smooth blending. Model load and processing times are separate. Native CPU fallback is excluded. Runs sequentially; do not start another GPU-heavy task.</p>
++    {!enabled && <p className="text-xs">Enable native model acceleration and restart Composer first.</p>}
++    <label className="block text-xs">Mixed audio
++      <input className="block mt-1 max-w-full" type="file" accept="audio/*,.flac,.wav,.mp3,.m4a,.ogg" disabled={running} onChange={e=>setFile(e.target.files?.[0])}/>
++    </label>
++    <label className="block text-xs">Clean vocal reference (optional, same timing)
++      <input className="block mt-1 max-w-full" type="file" accept="audio/*,.flac,.wav,.mp3,.m4a,.ogg" disabled={running} onChange={e=>setReference(e.target.files?.[0])}/>
++    </label>
++    <label className="block text-xs">Start time (seconds)
++      <input className="block mt-1 w-24 rounded-md border border-(--divider) bg-transparent p-1" type="number" min="0" step="1" value={offset} disabled={running} onChange={e=>setOffset(e.target.value)}/>
++    </label>
++    <div className="flex gap-2">
++      <Button variant="secondary" size="lg" disabled={!enabled || !file || running} onClick={()=>void run()}>Run comparison</Button>
++      {running && <Button variant="secondary" size="lg" onClick={()=>{control.current?.abort();setStatus("Stopping after active GPU work…");}}>Cancel</Button>}
++    </div>
++    <div role="status" className="text-xs break-words">{status}</div>
++    {rows.map(row=><div key={row.label} className="border-t border-(--divider) pt-2 space-y-1">
++      <div className="text-sm font-medium">{row.label}</div>
++      {row.error ? <p className="text-xs break-words">{row.error}</p> : <>
++        <p className="text-xs">Processing: {row.seconds?.toFixed(2)} s · Model load (shared per engine): {row.loadSeconds?.toFixed(2)} s</p>
++        {row.sdr !== undefined && <p className="text-xs">SI-SDR vs clean reference: {row.sdr?.toFixed(2) ?? "Unavailable"} dB</p>}
++        {row.difference !== undefined && <p className="text-xs">RMS difference from smooth WebGPU: {row.difference?.toExponential(3) ?? "Unavailable"}</p>}
++        {row.url && <><audio controls preload="none" className="w-full" src={row.url}/><a className="text-xs underline" href={row.url} download={row.label.replace(/[^a-z0-9]+/gi,"-")+".wav"}>Save vocals WAV</a></>}
++      </>}
++    </div>)}
++    <p className="text-xs text-(--muted)">Higher SI-SDR is better only with a correctly aligned reference. Without one, listen to the outputs; RMS difference alone is not a quality score. GPU selection can differ by backend, and unsupported operators may execute on CPU. The first run may include GPU warm-up.</p>
++  </div>;
++}
+

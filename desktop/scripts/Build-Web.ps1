@@ -104,6 +104,7 @@ try {
         }
         Copy-Item -LiteralPath $ortLicense -Destination (Join-Path $ort.FullName 'LICENSE.txt')
         corepack pnpm build
+        corepack pnpm exec vitest run --project unit src/audio/separation/roformer/demix.test.ts src/audio/separation/roformer/quality-metrics.test.ts
         if ($Verify) {
             corepack pnpm jscpd
             corepack pnpm test:unit
