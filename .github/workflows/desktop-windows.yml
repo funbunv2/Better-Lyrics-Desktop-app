@@ -59,6 +59,16 @@ jobs:
           }
           Write-Host "Building release v$version"
           "version=$version" >> $env:GITHUB_OUTPUT
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Partition and verify pinned RoFormer transformer graphs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install onnx==1.20.1 onnxruntime==1.23.2
+          python desktop/scripts/Partition-Roformer.py --output desktop/.cache/native-roformer
       - name: Build Windows installer and setup
         shell: pwsh
         env:

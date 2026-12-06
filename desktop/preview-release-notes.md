@@ -20,3 +20,5 @@ This is a beta, not the latest stable release.
 - Fixed native RoFormer graph chaining to preserve FP16 intermediate tensors instead of assuming all graph outputs are FP32. Native errors now identify the failing stage.
 
 - RoFormer now avoids DirectML graph fusion and extended optimization to reduce GPU device-hang failures. If the device is lost, the same high-quality model retries on native CPU; no WebGPU fallback. Restart Composer to attempt GPU processing again.
+
+- Restored DirectML graph fusion. Release builds partition the pinned transformer graphs at typed, bounded tensor boundaries and compare the previously failing graph against the original on native CPU before packaging. Native execution lazily caches subgraph sessions, trims unused sessions under VRAM pressure, and records local per-stage timings and memory estimates. Existing native CPU recovery remains in place.

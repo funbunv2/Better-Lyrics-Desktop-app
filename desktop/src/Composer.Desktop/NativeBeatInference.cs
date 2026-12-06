@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
+using System.IO;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.ML.OnnxRuntime;
@@ -16,7 +18,14 @@ internal sealed class NativeModelInference : IDisposable
     private const int MaxSessions = 20;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private sealed record TensorMeta(string Name, int[] Dims, string Type, int Bytes);
-    private sealed record Entry(InferenceSession Session, long ModelBytes, string Provider) { public DateTime LastUse = DateTime.UtcNow; }
+    private sealed record Entry(InferenceSession Session, long ModelBytes, string Provider, RoformerPartition? Partition = null)
+    {
+        public DateTime LastUse = DateTime.UtcNow;
+        public IReadOnlyList<string> OutputNames => Partition?.OutputNames ?? Session.OutputNames;
+    }
+    private readonly int adapterIndex = PreferredGpu.Select();
+    private static readonly string ProfilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Better Lyrics Composer", "native-model-profile.log");
     private readonly Func<bool> enabled;
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly Dictionary<string, Entry> sessions = new();
@@ -84,22 +93,12 @@ internal sealed class NativeModelInference : IDisposable
                 if (sessions.Values.Sum(x => x.ModelBytes) + model.LongLength > 1024L * 1024 * 1024)
                 { context.Response.StatusCode = 409; return; }
                 bool roformer = request.Query["roformer"] == "1";
-                using var options = new SessionOptions
-                {
-                    EnableMemoryPattern = false,
-                    EnableCpuMemArena = false,
-                    ExecutionMode = ExecutionMode.ORT_SEQUENTIAL,
-                    GraphOptimizationLevel = roformer ? GraphOptimizationLevel.ORT_ENABLE_BASIC : GraphOptimizationLevel.ORT_ENABLE_ALL,
-                    IntraOpNumThreads = Math.Max(1, Math.Min(4, Environment.ProcessorCount)),
-                    InterOpNumThreads = 1,
-                };
-                // DML graph fusion is independent of ORT's general optimization level.
-                // Avoid large fused dispatches in RoFormer, whose attention graphs can hang the device.
-                if (roformer) options.AddSessionConfigEntry("ep.dml.disable_graph_fusion", "1");
                 InferenceSession session;
+                RoformerPartition? partition = null;
                 string provider;
                 if (request.Query["cpu"] == "1" || gpuFailed)
                 {
+                    using var options = CreateOptions(false, roformer);
                     session = new InferenceSession(model, options);
                     provider = "CPU";
                 }
@@ -107,24 +106,34 @@ internal sealed class NativeModelInference : IDisposable
                 {
                     try
                     {
-                        options.AppendExecutionProvider_DML(PreferredGpu.Select());
-                        session = new InferenceSession(model, options);
+                        var plan = roformer ? RoformerPartition.Find(model) : null;
+                        if (plan is not null)
+                        {
+                            partition = new RoformerPartition(plan, () => CreateOptions(true, true));
+                            session = partition.First;
+                        }
+                        else
+                        {
+                            using var options = CreateOptions(true, roformer);
+                            session = new InferenceSession(model, options);
+                        }
                         provider = "DirectML";
                     }
                     catch (Exception error) when (error is OnnxRuntimeException or InvalidOperationException or DllNotFoundException)
                     {
-                        System.Diagnostics.Trace.TraceWarning("DirectML unavailable; using native CPU: {0}", error.Message);
-                        using var cpuOptions = new SessionOptions { EnableCpuMemArena = false, EnableMemoryPattern = false,
-                            GraphOptimizationLevel = roformer ? GraphOptimizationLevel.ORT_ENABLE_BASIC : GraphOptimizationLevel.ORT_ENABLE_ALL,
-                            IntraOpNumThreads = Math.Max(1, Math.Min(4, Environment.ProcessorCount)), InterOpNumThreads = 1 };
-                        session = new InferenceSession(model, cpuOptions);
+                        partition?.Dispose();
+                        partition = null;
+                        if (IsDeviceLost(error)) throw;
+                        Trace.TraceWarning("DirectML unavailable; using native CPU: {0}", error.Message);
+                        using var options = CreateOptions(false, roformer);
+                        session = new InferenceSession(model, options);
                         provider = "CPU";
                     }
                 }
                 opened = Guid.NewGuid().ToString("N");
-                sessions.Add(opened, new Entry(session, model.LongLength, provider));
+                sessions.Add(opened, new Entry(session, model.LongLength, provider, partition));
                 context.RequestAborted.ThrowIfCancellationRequested();
-                await context.Response.WriteAsJsonAsync(new { id = opened, inputNames = session.InputNames, outputNames = session.OutputNames, provider }, cancellationToken: context.RequestAborted);
+                await context.Response.WriteAsJsonAsync(new { id = opened, inputNames = session.InputNames, outputNames = sessions[opened].OutputNames, provider }, cancellationToken: context.RequestAborted);
                 opened = null;
                 return;
             }
@@ -155,9 +164,20 @@ internal sealed class NativeModelInference : IDisposable
                         var graph = graphs[index];
                         stage = $"RoFormer graph {index + 1}/{graphs.Length} ({graph.Provider})";
                         context.RequestAborted.ThrowIfCancellationRequested();
-                        var next = graph.Session.Run(input);
+                        if (graph.Provider == "DirectML")
+                            TrimUnderPressure(graph, index > 0 ? graphs[index - 1] : null);
+                        var watch = Stopwatch.StartNew();
+                        var next = graph.Partition is { } split
+                            ? split.Run(input, context.RequestAborted, (part, count, ms) =>
+                            {
+                                stage = $"RoFormer graph {index + 1}/{graphs.Length}, partition {part}/{count} (DirectML)";
+                                Profile(stage, ms);
+                            })
+                            : graph.Session.Run(input);
                         outputs?.Dispose();
                         outputs = next;
+                        Profile($"RoFormer graph {index + 1}/{graphs.Length} ({graph.Provider})", watch.Elapsed.TotalMilliseconds);
+                        if (graph.Provider == "DirectML") TrimUnderPressure(graph, null);
                         graph.LastUse = DateTime.UtcNow;
                         if (index + 1 < graphs.Length)
                         {
@@ -206,6 +226,60 @@ internal sealed class NativeModelInference : IDisposable
             else context.Abort();
         }
         finally { gate.Release(); }
+    }
+
+    private SessionOptions CreateOptions(bool gpu, bool roformer)
+    {
+        var options = new SessionOptions
+        {
+            EnableMemoryPattern = false,
+            EnableCpuMemArena = false,
+            ExecutionMode = ExecutionMode.ORT_SEQUENTIAL,
+            GraphOptimizationLevel = roformer ? GraphOptimizationLevel.ORT_ENABLE_BASIC : GraphOptimizationLevel.ORT_ENABLE_ALL,
+            IntraOpNumThreads = Math.Max(1, Math.Min(4, Environment.ProcessorCount)),
+            InterOpNumThreads = 1,
+        };
+        try
+        {
+            if (gpu)
+            {
+                // Keep fusion on within the smaller partitions. Avoid accumulating
+                // separate DML allocation arenas for every transformer session.
+                if (roformer)
+                {
+                    options.AddSessionConfigEntry("ep.dml.disable_graph_fusion", "0");
+                    options.AddSessionConfigEntry("ep.dml.disable_memory_arena", "1");
+                }
+                options.AppendExecutionProvider_DML(adapterIndex);
+            }
+            return options;
+        }
+        catch { options.Dispose(); throw; }
+    }
+
+    private void TrimUnderPressure(Entry current, Entry? previous)
+    {
+        var memory = PreferredGpu.Memory(adapterIndex);
+        if (memory is not { } m || m.Budget == 0) return;
+        if (m.Usage < m.Budget * .82 && m.Budget > m.Usage && m.Budget - m.Usage >= 768UL * 1024 * 1024) return;
+        // Never release a session that owns the active output or input tensor.
+        foreach (var entry in sessions.Values.OrderBy(x => x.LastUse))
+            if (!ReferenceEquals(entry, current) && !ReferenceEquals(entry, previous)) entry.Partition?.Trim();
+    }
+
+    private void Profile(string stage, double elapsed)
+    {
+        try
+        {
+            var mem = PreferredGpu.Memory(adapterIndex);
+            var line = $"{DateTime.UtcNow:O} {stage}: {elapsed:F0} ms" +
+                (mem is { } m ? $", VRAM {m.Usage / 1048576} / {m.Budget / 1048576} MiB" : "") + Environment.NewLine;
+            Trace.TraceInformation(line);
+            Directory.CreateDirectory(Path.GetDirectoryName(ProfilePath)!);
+            if (File.Exists(ProfilePath) && new FileInfo(ProfilePath).Length > 1024 * 1024) File.Delete(ProfilePath);
+            File.AppendAllText(ProfilePath, line);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
 
     private static bool IsDeviceLost(Exception error)
@@ -323,7 +397,7 @@ internal sealed class NativeModelInference : IDisposable
     private void Release(string id)
     {
         if (!sessions.Remove(id, out var entry)) return;
-        try { entry.Session.Dispose(); }
+        try { if (entry.Partition is { } partition) partition.Dispose(); else entry.Session.Dispose(); }
         catch (Exception error) { System.Diagnostics.Trace.TraceWarning("Native model release: {0}", error.Message); }
     }
 

@@ -31,6 +31,8 @@ Third-party integrations and availability can differ between builds, configurati
 
 The desktop project uses local information to provide editing, playback, recovery, export and configured integrations. It does not operate a separate central account or project-storage service for ordinary local editing. This policy does not promise that third-party services do not log requests or retain submitted information.
 
+Native model profiling may store a bounded local diagnostic log containing stage timings and GPU memory budget/usage, without audio or lyric contents. It is not uploaded by this feature.
+
 Local information generally remains on your device until deleted, cleared through the application, or removed manually. Uninstalling the application may not remove the user profile, cached files, exported files or backups. Third-party retention and deletion are governed by the applicable service. Information you voluntarily post in public GitHub issues or submit to public lyric databases may be visible to others.
 
 ## Your choices

@@ -26,6 +26,35 @@ internal static class PreferredGpu
     private static T Method<T>(IntPtr instance, int index) where T : Delegate =>
         Marshal.GetDelegateForFunctionPointer<T>(Marshal.ReadIntPtr(Marshal.ReadIntPtr(instance), index * IntPtr.Size));
 
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct VideoMemory
+    {
+        public ulong Budget, Usage, AvailableForReservation, CurrentReservation;
+    }
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int QueryVideoMemoryInfo(IntPtr self, uint nodeIndex, int segmentGroup, out VideoMemory info);
+
+    public static VideoMemory? Memory(int index)
+    {
+        IntPtr factory = IntPtr.Zero, adapter = IntPtr.Zero, adapter3 = IntPtr.Zero;
+        try
+        {
+            var iid = new Guid("770aae78-f26f-4dba-a829-253c83d1b387");
+            if (CreateDXGIFactory1(ref iid, out factory) < 0 || factory == IntPtr.Zero) return null;
+            if (Method<EnumAdapters1>(factory, 12)(factory, (uint)index, out adapter) < 0 || adapter == IntPtr.Zero) return null;
+            var iid3 = new Guid("645967a4-1392-4310-a798-8053ce3e93fd");
+            if (Marshal.QueryInterface(adapter, ref iid3, out adapter3) < 0 || adapter3 == IntPtr.Zero) return null;
+            return Method<QueryVideoMemoryInfo>(adapter3, 14)(adapter3, 0, 0, out var memory) >= 0 ? memory : null;
+        }
+        catch { return null; }
+        finally
+        {
+            if (adapter3 != IntPtr.Zero) Marshal.Release(adapter3);
+            if (adapter != IntPtr.Zero) Marshal.Release(adapter);
+            if (factory != IntPtr.Zero) Marshal.Release(factory);
+        }
+    }
+
     public static int Select()
     {
         IntPtr factory = IntPtr.Zero;
