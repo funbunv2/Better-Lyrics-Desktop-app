@@ -65,3 +65,14 @@ Composer uses `localhost:4173` for the editor and `127.0.0.1:4173` for the Timel
 ## Source and licenses
 
 [Upstream Composer’s AGPL-3.0 license](https://github.com/better-lyrics/composer/blob/master/LICENSE) applies to the bundled editor. The pinned commit, desktop patch, and build scripts identify the corresponding Composer source for the installer. Distribute that source with redistributed binaries under the license terms. The installed `web` folder contains the upstream license and notices for the locally packaged fonts and ONNX Runtime. The installer also includes the [DiscordRichPresence MIT license](https://github.com/Lachee/discord-rpc-csharp/blob/master/LICENSE).
+
+## Optional native RoFormer partitions
+
+The normal installer build does not require access to the model host. To prepare optional partitions using authorized copies of the original pinned model files:
+
+```powershell
+python -m pip install onnx==1.20.1 onnxruntime==1.23.2
+python desktop/scripts/Partition-Roformer.py --input C:\path\to\models --output desktop/.cache/native-roformer
+```
+
+Run these commands from the repository root. The script verifies the original hashes and checks the output of graph 7 before packaging partitions. Without validated partitions the native engine retains fusion for the other graphs and uses the conservative setting for graph 7.

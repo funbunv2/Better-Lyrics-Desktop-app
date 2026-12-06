@@ -20,6 +20,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       version: ${{ steps.version.outputs.version }}
+      partitioned: ${{ steps.native-package.outputs.partitioned }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -62,13 +63,35 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Restore verified RoFormer partitions
+        id: roformer-cache
+        uses: actions/cache@v4
+        with:
+          path: desktop/.cache/native-roformer
+          key: native-roformer-v2-${{ hashFiles('desktop/scripts/Partition-Roformer.py', 'src/audio/separation/roformer/model-parts.ts') }}
       - name: Partition and verify pinned RoFormer transformer graphs
+        id: roformer-partitions
+        if: steps.roformer-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 12
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           python -m pip install onnx==1.20.1 onnxruntime==1.23.2
           python desktop/scripts/Partition-Roformer.py --output desktop/.cache/native-roformer
+      - name: Select native model package
+        id: native-package
+        shell: pwsh
+        run: |
+          $folder = 'desktop/.cache/native-roformer'
+          if ('${{ steps.roformer-partitions.outcome }}' -eq 'failure' -or -not (Test-Path "$folder/manifest.json")) {
+            if (Test-Path $folder) { Remove-Item $folder -Recurse -Force }
+            Write-Host '::warning::Verified model partitions unavailable. Building with the original pinned models, fusion enabled except for the known failing graph.'
+            'partitioned=false' >> $env:GITHUB_OUTPUT
+          } else {
+            'partitioned=true' >> $env:GITHUB_OUTPUT
+          }
       - name: Build Windows installer and setup
         shell: pwsh
         env:
@@ -127,6 +150,7 @@ jobs:
           TAG: v${{ needs.build.outputs.version }}-beta
           VERSION: ${{ needs.build.outputs.version }}
           TARGET_SHA: ${{ github.sha }}
+          PARTITIONED: ${{ needs.build.outputs.partitioned }}
         run: |
           set -euo pipefail
           installer="release/BetterLyricsComposer-$VERSION-win-x64.msi"
@@ -135,7 +159,13 @@ jobs:
           test -s "$setup"
           test -s "$installer"
           test -s "$source"
-          gh release create "$TAG" "$setup" "$installer" "$source" --target "$TARGET_SHA" --title "Better Lyrics Desktop app $VERSION beta" --notes-file desktop/preview-release-notes.md --prerelease --latest=false
+          cp desktop/preview-release-notes.md release/notes.md
+          if [[ "$PARTITIONED" == "true" ]]; then
+            printf '\nThis build includes verified RoFormer graph partitions.\n' >> release/notes.md
+          else
+            printf '\n**Model host unavailable or partition validation failed:** this build uses original models with fusion enabled except for the known failing graph 7. Graph partitioning is not included.\n' >> release/notes.md
+          fi
+          gh release create "$TAG" "$setup" "$installer" "$source" --target "$TARGET_SHA" --title "Better Lyrics Desktop app $VERSION beta" --notes-file release/notes.md --prerelease --latest=false
 
   publish-existing-beta:
     if: github.ref == 'refs/heads/main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-beta-1.0.7]')

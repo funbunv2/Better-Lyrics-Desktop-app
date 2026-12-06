@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.ML.OnnxRuntime;
@@ -114,7 +115,12 @@ internal sealed class NativeModelInference : IDisposable
                         }
                         else
                         {
-                            using var options = CreateOptions(true, roformer);
+                            // Without verified partitions, keep fusion on everywhere except the exact
+                            // pinned transformer that previously hung the GPU. Never disable it for
+                            // the entire model or change the model's audio quality.
+                            bool knownHang = roformer && Convert.ToHexString(SHA256.HashData(model))
+                                .Equals("f29c39cafce1ca5d618233dc37e1b1e9f9eed23c0cb78f0548bd51f708a75fb1", StringComparison.OrdinalIgnoreCase);
+                            using var options = CreateOptions(true, roformer, !knownHang);
                             session = new InferenceSession(model, options);
                         }
                         provider = "DirectML";
@@ -228,7 +234,7 @@ internal sealed class NativeModelInference : IDisposable
         finally { gate.Release(); }
     }
 
-    private SessionOptions CreateOptions(bool gpu, bool roformer)
+    private SessionOptions CreateOptions(bool gpu, bool roformer, bool fusion = true)
     {
         var options = new SessionOptions
         {
@@ -247,7 +253,7 @@ internal sealed class NativeModelInference : IDisposable
                 // separate DML allocation arenas for every transformer session.
                 if (roformer)
                 {
-                    options.AddSessionConfigEntry("ep.dml.disable_graph_fusion", "0");
+                    options.AddSessionConfigEntry("ep.dml.disable_graph_fusion", fusion ? "0" : "1");
                     options.AddSessionConfigEntry("ep.dml.disable_memory_arena", "1");
                 }
                 options.AppendExecutionProvider_DML(adapterIndex);

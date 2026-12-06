@@ -8,6 +8,8 @@ import pathlib
 import re
 import shutil
 import urllib.request
+import urllib.error
+import os
 from collections import defaultdict
 
 import numpy as np
@@ -16,7 +18,7 @@ import onnxruntime as ort
 from onnx import helper, TensorProto
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-BASE = "https://models.composer.dacubeking.com/mel-band-roformer/"
+BASE = os.environ.get("VITE_VOCAL_MODEL_BASE_URL", "https://models.composer.dacubeking.com").rstrip("/") + "/mel-band-roformer/"
 MAX_LIVE = 160 * 1024 * 1024
 TARGET_NODES = 65
 MIN_NODES = 12
@@ -138,6 +140,7 @@ def verify(original, parts):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=pathlib.Path, required=True)
+    parser.add_argument("--input", type=pathlib.Path, help="Directory containing authorized copies of the pinned ONNX files")
     args = parser.parse_args()
     pins = (ROOT / "src/audio/separation/roformer/model-parts.ts").read_text(encoding="utf-8")
     files = re.findall(r'name: "([^"]+)",\s*bytes: (\d+),\s*sha256: "([a-f0-9]{64})"', pins)
@@ -146,10 +149,14 @@ def main():
     if out.exists(): shutil.rmtree(out)
     out.mkdir(parents=True)
     manifest = {}
-    for idx in range(1, 13):
+    for idx in [6, *range(1, 6), *range(7, 13)]:
         name, size, digest = files[idx]
-        with urllib.request.urlopen(BASE + name, timeout=90) as response:
-            data = response.read(int(size) + 1)
+        if args.input is not None:
+            data = (args.input / name).read_bytes()
+        else:
+            request = urllib.request.Request(BASE + name, headers={"User-Agent": "BetterLyricsComposerDesktop-Build/1.0", "Accept": "application/octet-stream"})
+            with urllib.request.urlopen(request, timeout=45) as response:
+                data = response.read(int(size) + 1)
         if len(data) != int(size) or hashlib.sha256(data).hexdigest() != digest:
             raise ValueError(f"Model pin mismatch: {name}")
         original = onnx.load_model_from_string(data)
