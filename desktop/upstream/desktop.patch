@@ -2156,7 +2156,7 @@ diff --git a/src/audio/pitch/pitch-worker.ts b/src/audio/pitch/pitch-worker.ts
 diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separation/roformer/session-chain.ts
 --- a/src/audio/separation/roformer/session-chain.ts
 +++ b/src/audio/separation/roformer/session-chain.ts
-@@ -1,109 +1,137 @@
+@@ -1,109 +1,161 @@
 -import {
 -  type GpuDeviceLike,
 -  type Ort,
@@ -2283,6 +2283,8 @@ diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separati
 +  sessions: OrtSession[];
 +  device?: GpuDeviceLike;
 +  native: boolean;
++  nativeCpu?: boolean;
++  parts?: readonly CachedModel[];
 +}
 +
 +interface LoadOptions {
@@ -2312,6 +2314,7 @@ diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separati
 +  parts: readonly CachedModel[],
 +  options: LoadOptions,
 +  native = false,
++  cpuOnly = false,
 +): Promise<SessionChain> {
 +  if (native) {
 +    const sessions: OrtSession[] = [];
@@ -2321,12 +2324,12 @@ diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separati
 +      for (const part of parts) {
 +        options.signal.throwIfAborted();
 +        const bytes = await readPart(part, options, loaded => options.onProgress(done + loaded, total));
-+        const session = await openNativeSession(bytes, { retryCpu: false });
++        const session = await openNativeSession(bytes, { retryCpu: false, roformer: true, cpuOnly });
 +        sessions.push(session);
 +        options.signal.throwIfAborted();
 +        done += part.approxBytes;
 +      }
-+      return { sessions, native: true };
++      return { sessions, native: true, nativeCpu: cpuOnly, parts };
 +    } catch (error) {
 +      await releaseSessionChain(sessions);
 +      options.signal.throwIfAborted();
@@ -2372,8 +2375,29 @@ diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separati
 +  let input: OrtTensor = new runtime.Tensor("float32", features, [1, RF_FRAMES, features.length / RF_FRAMES]);
 +  if (chain.native) {
 +    if (isCancelled()) return null;
-+    const result = await runNativeChain(chain.sessions, input);
-+    return isCancelled() ? null : result;
++    try {
++      const result = await runNativeChain(chain.sessions, input);
++      return isCancelled() ? null : result;
++    } catch (error) {
++      if ((error as { code?: string }).code !== "device-lost" || chain.nativeCpu || !chain.parts) throw error;
++      // Preserve the prepared chunk. Do not transfer or decode the song again.
++      await releaseSessionChain(chain.sessions);
++      chain.sessions = [];
++      if (isCancelled()) return null;
++      console.warn("[roformer] DirectML device lost; retrying the same high-quality model on native CPU", error);
++      const controller = new AbortController();
++      const watch = setInterval(() => { if (isCancelled()) controller.abort(); }, 250);
++      try {
++        const replacement = await loadSessionChain(runtime, chain.parts, {
++          signal: controller.signal, onProgress: () => {},
++        }, true, true);
++        chain.sessions = replacement.sessions;
++        chain.nativeCpu = true;
++        if (isCancelled()) return null;
++        const result = await runNativeChain(chain.sessions, input);
++        return isCancelled() ? null : result;
++      } finally { clearInterval(watch); }
++    }
 +  }
 +  for (const [index, session] of chain.sessions.entries()) {
 +    let outputs: Record<string, OrtTensor>;
@@ -3078,7 +3102,7 @@ diff --git a/src/audio/native-model-runtime.ts b/src/audio/native-model-runtime.
 new file mode 100644
 --- /dev/null
 +++ b/src/audio/native-model-runtime.ts
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,121 @@
 +import type { OrtSession, OrtTensor } from "@/audio/ort-runtime";
 +
 +const ROOT = "/__desktop/native-models";
@@ -3091,11 +3115,13 @@ new file mode 100644
 +  const response = await fetch(ROOT + path, { method, headers, body, cache: "no-store", signal: AbortSignal.timeout(timeout) });
 +  if (!response.ok) {
 +    let detail = "";
++    let code = "native-error";
 +    try {
-+      const error = await response.json() as { stage?: string; message?: string };
++      const error = await response.json() as { stage?: string; message?: string; code?: string };
++      if (error.code) code = error.code;
 +      if (error.stage && error.message) detail = " — " + error.stage + ": " + error.message;
 +    } catch { /* Status-only responses are valid for disabled or rejected requests. */ }
-+    throw new Error("Native model engine returned " + response.status + detail);
++    throw Object.assign(new Error("Native model engine returned " + response.status + detail), { code });
 +  }
 +  return response;
 +}
@@ -3145,12 +3171,15 @@ new file mode 100644
 +  return out;
 +}
 +
-+type OpenOptions = { cpuOnly?: boolean; retryCpu?: boolean };
++type OpenOptions = { cpuOnly?: boolean; retryCpu?: boolean; roformer?: boolean };
 +
 +export async function openNativeSession(bytes: ArrayBuffer | Uint8Array, options: OpenOptions = {}): Promise<OrtSession> {
 +  const body = bytes instanceof ArrayBuffer ? bytes : new Blob([new Uint8Array(bytes)]);
 +  const open = async (cpu: boolean): Promise<SessionMeta> => {
-+    const meta = await (await request("/open" + (cpu ? "?cpu=1" : ""), "POST", body, 180000)).json() as SessionMeta;
++    const query = new URLSearchParams();
++    if (cpu) query.set("cpu", "1");
++    if (options.roformer) query.set("roformer", "1");
++    const meta = await (await request("/open?" + query, "POST", body, 180000)).json() as SessionMeta;
 +    if (!/^[a-f0-9]{32}$/.test(meta.id)) throw new Error("Invalid native session");
 +    console.info("[native-models] Opened " + meta.provider + " session");
 +    return meta;
@@ -3190,7 +3219,7 @@ new file mode 100644
 +  const ids = sessions.map(session => session.nativeId);
 +  if (!ids.length || ids.some(id => !id)) throw new Error("Missing native graph session");
 +  const result = unpack(await (await request("/chain?ids=" + ids.join(","), "POST",
-+    packet({ [sessions[0].inputNames[0]]: input }), 180000)).arrayBuffer());
++    packet({ [sessions[0].inputNames[0]]: input }), 600000)).arrayBuffer());
 +  const output = result[sessions[sessions.length - 1].outputNames[0]];
 +  if (!output) throw new Error("Native RoFormer output is missing");
 +  return output.data;

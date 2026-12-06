@@ -18,3 +18,5 @@ This is a beta, not the latest stable release.
 - Redesigned setup with a branded welcome page, separate installation options and completion screen, saved Composer theme colors, and smoother controls.
 
 - Fixed native RoFormer graph chaining to preserve FP16 intermediate tensors instead of assuming all graph outputs are FP32. Native errors now identify the failing stage.
+
+- RoFormer now avoids DirectML graph fusion and extended optimization to reduce GPU device-hang failures. If the device is lost, the same high-quality model retries on native CPU; no WebGPU fallback. Restart Composer to attempt GPU processing again.

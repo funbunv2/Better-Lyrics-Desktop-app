@@ -22,6 +22,8 @@ internal sealed class NativeModelInference : IDisposable
     private readonly Dictionary<string, Entry> sessions = new();
     private readonly System.Threading.Timer cleanup;
     private bool disposed;
+    // A removed/hung D3D device is not safe to submit more work to in this process.
+    private bool gpuFailed;
 
     public NativeModelInference(Func<bool> enabled)
     {
@@ -81,16 +83,22 @@ internal sealed class NativeModelInference : IDisposable
                 stage = "opening model (" + model.LongLength + " bytes)";
                 if (sessions.Values.Sum(x => x.ModelBytes) + model.LongLength > 1024L * 1024 * 1024)
                 { context.Response.StatusCode = 409; return; }
+                bool roformer = request.Query["roformer"] == "1";
                 using var options = new SessionOptions
                 {
                     EnableMemoryPattern = false,
                     EnableCpuMemArena = false,
                     ExecutionMode = ExecutionMode.ORT_SEQUENTIAL,
-                    GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
+                    GraphOptimizationLevel = roformer ? GraphOptimizationLevel.ORT_ENABLE_BASIC : GraphOptimizationLevel.ORT_ENABLE_ALL,
+                    IntraOpNumThreads = Math.Max(1, Math.Min(4, Environment.ProcessorCount)),
+                    InterOpNumThreads = 1,
                 };
+                // DML graph fusion is independent of ORT's general optimization level.
+                // Avoid large fused dispatches in RoFormer, whose attention graphs can hang the device.
+                if (roformer) options.AddSessionConfigEntry("ep.dml.disable_graph_fusion", "1");
                 InferenceSession session;
                 string provider;
-                if (request.Query["cpu"] == "1")
+                if (request.Query["cpu"] == "1" || gpuFailed)
                 {
                     session = new InferenceSession(model, options);
                     provider = "CPU";
@@ -106,7 +114,9 @@ internal sealed class NativeModelInference : IDisposable
                     catch (Exception error) when (error is OnnxRuntimeException or InvalidOperationException or DllNotFoundException)
                     {
                         System.Diagnostics.Trace.TraceWarning("DirectML unavailable; using native CPU: {0}", error.Message);
-                        using var cpuOptions = new SessionOptions { EnableCpuMemArena = false, EnableMemoryPattern = false, GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL };
+                        using var cpuOptions = new SessionOptions { EnableCpuMemArena = false, EnableMemoryPattern = false,
+                            GraphOptimizationLevel = roformer ? GraphOptimizationLevel.ORT_ENABLE_BASIC : GraphOptimizationLevel.ORT_ENABLE_ALL,
+                            IntraOpNumThreads = Math.Max(1, Math.Min(4, Environment.ProcessorCount)), InterOpNumThreads = 1 };
                         session = new InferenceSession(model, cpuOptions);
                         provider = "CPU";
                     }
@@ -175,6 +185,14 @@ internal sealed class NativeModelInference : IDisposable
         {
             if (opened is not null) Release(opened);
             if (route.Length == 4 && route[2] == "run") Release(route[3]);
+            bool deviceLost = IsDeviceLost(error);
+            if (deviceLost)
+            {
+                gpuFailed = true;
+                // Drop every session that can reference the failed device before a native CPU retry.
+                foreach (var id in sessions.Where(x => x.Value.Provider == "DirectML").Select(x => x.Key).ToArray())
+                    Release(id);
+            }
             System.Diagnostics.Trace.TraceWarning("Native model inference failed at {0}: {1}", stage, error);
             if (!context.Response.HasStarted && !context.RequestAborted.IsCancellationRequested)
             {
@@ -183,11 +201,22 @@ internal sealed class NativeModelInference : IDisposable
                 // without publishing tensor contents or writing any remote diagnostic events.
                 var message = error.Message;
                 if (message.Length > 1200) message = message[..1200];
-                await context.Response.WriteAsJsonAsync(new { stage, message }, cancellationToken: context.RequestAborted);
+                await context.Response.WriteAsJsonAsync(new { stage, message, code = deviceLost ? "device-lost" : "native-error" }, cancellationToken: context.RequestAborted);
             }
             else context.Abort();
         }
         finally { gate.Release(); }
+    }
+
+    private static bool IsDeviceLost(Exception error)
+    {
+        var message = error.ToString();
+        return message.Contains("887A0006", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("887A0005", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("887A0007", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("DXGI_ERROR_DEVICE_HUNG", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("DXGI_ERROR_DEVICE_REMOVED", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("DXGI_ERROR_DEVICE_RESET", StringComparison.OrdinalIgnoreCase);
     }
 
     internal static NamedOnnxValue ForwardTensor(NamedOnnxValue output, string name, NodeMetadata expected)
