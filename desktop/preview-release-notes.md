@@ -4,4 +4,4 @@
 - Uses DirectML with the existing processing engine as a fallback.
 - Fixed Windows builds failing when font services change or go offline.
 
-Enable the new option under Settings > General. Beta installers are available from the Windows workflow artifacts, not GitHub Releases.
+Enable the new option under Settings > General. This is a beta build. The native model option is off by default.

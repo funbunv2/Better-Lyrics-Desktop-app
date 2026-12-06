@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !contains(github.event.head_commit.message, '[publish-beta-1.0.7]')
     runs-on: windows-2025
     timeout-minutes: 45
     outputs:
@@ -96,7 +96,7 @@ jobs:
             desktop/artifacts/BetterLyricsComposer-*-composer-source.zip
           if-no-files-found: error
 
-  tag:
+  prerelease:
     if: github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
@@ -104,14 +104,49 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Tag successful beta build
+      - uses: actions/download-artifact@v4
+        with:
+          name: BetterLyricsComposer-${{ needs.build.outputs.version }}-win-x64
+          path: release
+      - name: Publish beta installer
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: v${{ needs.build.outputs.version }}-beta
+          VERSION: ${{ needs.build.outputs.version }}
           TARGET_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$TARGET_SHA"
-          gh release edit v1.0.6 --notes-file desktop/release-notes-1.0.6.md
+          installer="release/BetterLyricsComposer-$VERSION-win-x64.msi"
+          source="release/BetterLyricsComposer-$VERSION-composer-source.zip"
+          test -s "$installer"
+          test -s "$source"
+          gh release create "$TAG" "$installer" "$source" --target "$TARGET_SHA" --title "Better Lyrics Desktop app $VERSION beta" --notes-file desktop/preview-release-notes.md --prerelease --latest=false
+
+  publish-existing-beta:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-beta-1.0.7]')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish the already-built 1.0.7 beta installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="v1.0.7-beta"
+          expected="7f961b8ec453cd9944fd2357ad8c6af6cf3013b8"
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)" = "$expected"
+          test "$(gh api "repos/$GH_REPO/actions/runs/47698116731" --jq .head_sha)" = "$expected"
+          test "$(gh api "repos/$GH_REPO/actions/runs/47698116731" --jq .conclusion)" = "success"
+          gh run download 47698116731 --name BetterLyricsComposer-1.0.7-win-x64 --dir release
+          installer="release/BetterLyricsComposer-1.0.7-win-x64.msi"
+          source="release/BetterLyricsComposer-1.0.7-composer-source.zip"
+          test -s "$installer"
+          test -s "$source"
+          gh release create "$tag" "$installer" "$source" --verify-tag --title "Better Lyrics Desktop app 1.0.7 beta" --notes-file desktop/preview-release-notes.md --prerelease --latest=false
