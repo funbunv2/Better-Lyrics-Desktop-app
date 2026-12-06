@@ -1356,13 +1356,13 @@ index 8b92b27..199f560 100644
        migrate: migrateTheme,
 diff --git a/src/ui/desktop-updater.tsx b/src/ui/desktop-updater.tsx
 new file mode 100644
-index 0000000..6dbf2c4
 --- /dev/null
 +++ b/src/ui/desktop-updater.tsx
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,115 @@
 +import { useEffect, useRef, useState } from "react";
 +import { IconDownload, IconCircleCheck, IconRefresh } from "@tabler/icons-react";
 +import { toast } from "sonner";
++import { useUIStore } from "@/stores/ui";
 +import { Button } from "@/ui/button";
 +import { Modal } from "@/ui/modal";
 +import { formatFileSize } from "@/utils/format-file-size";
@@ -1388,6 +1388,9 @@ index 0000000..6dbf2c4
 +  const visible = useRef(false);
 +  const lastNotice = useRef("");
 +  const show = () => {
++    const ui = useUIStore.getState();
++    if (ui.settingsOpen) ui.closeSettings();
++    if (useUIStore.getState().helpOpen) useUIStore.getState().closeHelp();
 +    visible.current = true;
 +    toast.dismiss("desktop-update");
 +    setOpen(true);
@@ -1401,9 +1404,14 @@ index 0000000..6dbf2c4
 +      const notice = next.phase === "available" ? `Composer ${next.latest} is available` :
 +        next.phase === "ready" ? "Your update is ready to install" :
 +        next.phase === "error" && next.latest ? "The update download failed" : undefined;
-+      if (notice && lastNotice.current !== key) {
++      if (!notice) {
++        lastNotice.current = "";
++        toast.dismiss("desktop-update");
++      } else if (lastNotice.current !== key) {
 +        lastNotice.current = key;
-+        if (!visible.current) toast(notice, { id: "desktop-update", action: { label: "View", onClick: show } });
++        if (!visible.current) toast(notice, {
++          id: "desktop-update", duration: Infinity, action: { label: "View", onClick: show },
++        });
 +      }
 +    };
 +    const notify = (event: Event) => toast.error((event as CustomEvent).detail.message, { id: "desktop-warning" });
@@ -1423,20 +1431,30 @@ index 0000000..6dbf2c4
 +    verifying: "Verifying the installer…", ready: "Ready to install", installing: "Saving your project…",
 +    error: "Couldn't complete the update",
 +  };
-+  const close = () => { visible.current = false; setOpen(false); };
++  const close = () => {
++    if (phase === "installing") return;
++    visible.current = false;
++    setOpen(false);
++  };
 +  const progress = totalBytes ? Math.min(100, Math.round(receivedBytes / totalBytes * 100)) : 0;
 +  const Icon = phase === "ready" || phase === "current" ? IconCircleCheck : phase === "checking" ? IconRefresh : IconDownload;
 +  return <Modal isOpen={open} onClose={close} title="App updates">
 +    <div className="flex items-start gap-3">
 +      <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-(--layer-2) text-composer-accent-text">
-+        <Icon size={22} aria-hidden="true" />
++        <Icon size={22} aria-hidden="true" className={phase === "checking" ? "animate-spin motion-reduce:animate-none" : undefined} />
 +      </span>
 +      <div role="status">
 +        <h3 className="text-base font-semibold">{titles[phase]}</h3>
-+        <p className="mt-1 text-sm text-(--muted)">Installed version {installed}</p>
++        <p className="mt-1 text-sm text-(--muted)">Installed version {installed}{latest && latest !== installed ? ` · New version ${latest}` : ""}</p>
 +      </div>
 +    </div>
-+    {phase === "available" && <p className="mt-4 text-sm">Windows installer · {formatFileSize(totalBytes)}</p>}
++    {phase === "available" && <div className="mt-4 rounded-xl border border-(--divider) bg-(--layer-1) p-3">
++      <p className="text-sm font-medium">Windows installer</p>
++      <p className="mt-1 text-xs text-(--muted)">{formatFileSize(totalBytes)} · Verified before installation</p>
++    </div>}
++    {(phase === "checking" || phase === "verifying" || phase === "installing") && <div role="status" className="mt-4 text-sm text-(--muted)">
++      {phase === "checking" ? "Looking for the latest Windows release." : phase === "verifying" ? "Checking the installer integrity." : "Saving your work before opening Windows Installer."}
++    </div>}
 +    {phase === "downloading" && <div className="mt-5">
 +      <div role="progressbar" aria-label="Downloading installer" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}
 +        className="h-2 overflow-hidden rounded-full bg-(--layer-2)">
@@ -1447,14 +1465,16 @@ index 0000000..6dbf2c4
 +    {phase === "ready" && <p className="mt-4 text-sm">Composer will save your work and close before Windows Installer opens.</p>}
 +    {phase === "error" && <p role="alert" className="mt-4 text-sm text-composer-negative">{update.error}</p>}
 +    <div className="mt-6 flex flex-wrap justify-end gap-2">
-+      {phase === "downloading" && <Button variant="ghost" onClick={() => command("update-cancel")}>Cancel download</Button>}
-+      <Button variant="secondary" onClick={close}>{phase === "downloading" ? "Keep editing" : "Close"}</Button>
++      {(phase === "downloading" || phase === "checking") && <Button variant="ghost" onClick={() => command("update-cancel")}>{phase === "checking" ? "Cancel check" : "Cancel download"}</Button>}
++      <Button variant="secondary" disabled={phase === "installing"} onClick={close}>{phase === "downloading" ? "Keep editing" : "Close"}</Button>
++      {phase === "idle" && <Button variant="primary" onClick={() => command("updates")}>Check for updates</Button>}
 +      {phase === "available" && <Button variant="primary" onClick={() => command("update-download")}>Download update</Button>}
 +      {phase === "error" && <Button variant="primary" onClick={() => command(latest ? "update-download" : "updates")}>Try again</Button>}
 +      {phase === "ready" && <Button variant="primary" onClick={() => command("update-install")}>Save and install</Button>}
 +    </div>
 +  </Modal>;
 +}
+
 diff --git a/src/ui/settings/bridge-install-guide.tsx b/src/ui/settings/bridge-install-guide.tsx
 index 45d5531..bcc15e9 100644
 --- a/src/ui/settings/bridge-install-guide.tsx

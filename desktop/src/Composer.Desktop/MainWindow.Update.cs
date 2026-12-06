@@ -33,7 +33,7 @@ public partial class MainWindow
             "verifying" => System.Windows.Shell.TaskbarItemProgressState.Indeterminate,
             _ => System.Windows.Shell.TaskbarItemProgressState.None,
         };
-        TaskbarItemInfo.ProgressValue = availableRelease is { Size: > 0 } asset ? (double)receivedBytes / asset.Size : 0;
+        TaskbarItemInfo.ProgressValue = availableRelease is { Size: > 0 } asset ? Math.Clamp((double)receivedBytes / asset.Size, 0, 1) : 0;
         webView.PostWebMessageAsJson(JsonSerializer.Serialize(new
         {
             kind = "desktop-update", phase, open, error = updateError, receivedBytes,
@@ -44,7 +44,8 @@ public partial class MainWindow
 
     private void OpenUpdater()
     {
-        if ((phase is "idle" or "current" or "error") && verifiedInstaller is null)
+        if (activeUpdate is not null) { PublishUpdate(true); return; }
+        if (((phase is "idle" or "current") || (phase == "error" && availableRelease is null)) && verifiedInstaller is null)
             _ = CheckForUpdatesAsync(true);
         else PublishUpdate(true);
     }
@@ -71,6 +72,7 @@ public partial class MainWindow
     {
         if (activeUpdate is not null || updateWindowClosed) return;
         availableRelease = null;
+        receivedBytes = 0;
         updateError = null;
         phase = "checking";
         PublishUpdate(manual);

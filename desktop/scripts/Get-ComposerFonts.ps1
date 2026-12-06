@@ -30,17 +30,12 @@ if (-not (Test-Path -LiteralPath $styles)) {
     }
     finally { $archive.Dispose() }
 
-    $geist = (Invoke-WebRequest 'https://fonts.googleapis.com/css2?family=Geist+Mono:wght@500;600&display=swap' `
-        -UserAgent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36').Content
-    $geistUrls = [regex]::Matches($geist, 'https://fonts\.gstatic\.com/[^)]+\.woff2').Value | Sort-Object -Unique
-    if (-not $geistUrls) { throw 'Google Fonts did not return Geist Mono WOFF2 files.' }
-    foreach ($url in $geistUrls) {
-        $name = Split-Path $url -Leaf
-        Invoke-WebRequest $url -OutFile (Join-Path $fonts $name)
-        $geist = $geist.Replace($url, $name)
-    }
-    Invoke-WebRequest 'https://raw.githubusercontent.com/google/fonts/main/ofl/geistmono/OFL.txt' `
-        -OutFile (Join-Path $fonts 'Geist-Mono-OFL.txt')
+    # Use the pinned upstream variable font rather than negotiating CSS with a browser user-agent.
+    $geistSource = 'https://raw.githubusercontent.com/google/fonts/48177d4aa431916eb111dd0c75a44bda435a71af/ofl/geistmono'
+    $geistFile = 'geist-mono-variable.ttf'
+    Invoke-WebRequest "$geistSource/GeistMono%5Bwght%5D.ttf" -OutFile (Join-Path $fonts $geistFile)
+    Invoke-WebRequest "$geistSource/OFL.txt" -OutFile (Join-Path $fonts 'Geist-Mono-OFL.txt')
+    $geist = "@font-face { font-family: 'Geist Mono'; src: url('$geistFile') format('truetype'); font-weight: 100 900; font-display: swap; font-style: normal; }"
 
     @($satoshiCss, $geist) | Set-Content -LiteralPath $styles
 }
