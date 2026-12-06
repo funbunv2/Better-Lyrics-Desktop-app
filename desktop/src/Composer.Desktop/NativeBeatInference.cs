@@ -16,7 +16,7 @@ internal sealed class NativeModelInference : IDisposable
     private const int MaxSessions = 20;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private sealed record TensorMeta(string Name, int[] Dims, string Type, int Bytes);
-    private sealed record Entry(InferenceSession Session, long ModelBytes) { public DateTime LastUse = DateTime.UtcNow; }
+    private sealed record Entry(InferenceSession Session, long ModelBytes, string Provider) { public DateTime LastUse = DateTime.UtcNow; }
     private readonly Func<bool> enabled;
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly Dictionary<string, Entry> sessions = new();
@@ -84,12 +84,33 @@ internal sealed class NativeModelInference : IDisposable
                     ExecutionMode = ExecutionMode.ORT_SEQUENTIAL,
                     GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
                 };
-                options.AppendExecutionProvider_DML(0);
-                var session = new InferenceSession(model, options);
+                InferenceSession session;
+                string provider;
+                if (request.Query["cpu"] == "1")
+                {
+                    session = new InferenceSession(model, options);
+                    provider = "CPU";
+                }
+                else
+                {
+                    try
+                    {
+                        options.AppendExecutionProvider_DML(PreferredGpu.Select());
+                        session = new InferenceSession(model, options);
+                        provider = "DirectML";
+                    }
+                    catch (Exception error) when (error is OnnxRuntimeException or InvalidOperationException or DllNotFoundException)
+                    {
+                        System.Diagnostics.Trace.TraceWarning("DirectML unavailable; using native CPU: {0}", error.Message);
+                        using var cpuOptions = new SessionOptions { GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL };
+                        session = new InferenceSession(model, cpuOptions);
+                        provider = "CPU";
+                    }
+                }
                 opened = Guid.NewGuid().ToString("N");
-                sessions.Add(opened, new Entry(session, model.LongLength));
+                sessions.Add(opened, new Entry(session, model.LongLength, provider));
                 context.RequestAborted.ThrowIfCancellationRequested();
-                await context.Response.WriteAsJsonAsync(new { id = opened, inputNames = session.InputNames, outputNames = session.OutputNames }, cancellationToken: context.RequestAborted);
+                await context.Response.WriteAsJsonAsync(new { id = opened, inputNames = session.InputNames, outputNames = session.OutputNames, provider }, cancellationToken: context.RequestAborted);
                 opened = null;
                 return;
             }
@@ -99,30 +120,41 @@ internal sealed class NativeModelInference : IDisposable
                 var input = ReadTensors(bytes, entry.Session);
                 using var outputs = entry.Session.Run(input);
                 entry.LastUse = DateTime.UtcNow;
-                var tensors = new List<(TensorMeta Meta, float[] Data)>();
-                long total = 0;
-                foreach (var output in outputs)
+                await WriteOutputs(context, outputs);
+                return;
+            }
+            if (route.Length == 3 && route[2] == "chain")
+            {
+                var ids = request.Query["ids"].ToString().Split(',', StringSplitOptions.RemoveEmptyEntries);
+                if (ids.Length < 1 || ids.Length > MaxSessions || ids.Distinct().Count() != ids.Length ||
+                    ids.Any(id => !sessions.ContainsKey(id)))
+                    throw new InvalidDataException("Invalid native model chain");
+                var graphs = ids.Select(id => sessions[id]).ToArray();
+                var bytes = await ReadBody(request, MaxTensorBytes, context.RequestAborted);
+                var input = ReadTensors(bytes, graphs[0].Session);
+                IDisposableReadOnlyCollection<DisposableNamedOnnxValue>? outputs = null;
+                try
                 {
-                    var tensor = output.AsTensor<float>();
-                    var count = tensor.Length;
-                    total += count * sizeof(float);
-                    if (total > MaxTensorBytes) throw new InvalidDataException("Native output exceeds limit");
-                    tensors.Add((new TensorMeta(output.Name, tensor.Dimensions.ToArray(), "float32", checked((int)(count * sizeof(float)))), tensor.ToArray()));
+                    foreach (var graph in graphs)
+                    {
+                        context.RequestAborted.ThrowIfCancellationRequested();
+                        var next = graph.Session.Run(input);
+                        outputs?.Dispose();
+                        outputs = next;
+                        graph.LastUse = DateTime.UtcNow;
+                        if (graph != graphs[^1])
+                        {
+                            var index = Array.IndexOf(graphs, graph);
+                            var following = graphs[index + 1].Session;
+                            input = new List<NamedOnnxValue> {
+                                NamedOnnxValue.CreateFromTensor(following.InputNames[0], outputs.First().AsTensor<float>())
+                            };
+                        }
+                    }
+                    await WriteOutputs(context, outputs!);
+                    foreach (var graph in graphs) graph.LastUse = DateTime.UtcNow;
                 }
-                var header = JsonSerializer.SerializeToUtf8Bytes(tensors.Select(x => x.Meta), Json);
-                if (header.Length > MaxHeader) throw new InvalidDataException("Native header exceeds limit");
-                var prefix = new byte[4];
-                BinaryPrimitives.WriteInt32LittleEndian(prefix, header.Length);
-                context.Response.ContentType = "application/octet-stream";
-                context.Response.ContentLength = 4 + header.Length + total;
-                await context.Response.Body.WriteAsync(prefix, context.RequestAborted);
-                await context.Response.Body.WriteAsync(header, context.RequestAborted);
-                foreach (var (meta, data) in tensors)
-                {
-                    var buffer = new byte[meta.Bytes];
-                    Buffer.BlockCopy(data, 0, buffer, 0, meta.Bytes);
-                    await context.Response.Body.WriteAsync(buffer, context.RequestAborted);
-                }
+                finally { outputs?.Dispose(); }
                 return;
             }
             context.Response.StatusCode = 404;
@@ -136,6 +168,35 @@ internal sealed class NativeModelInference : IDisposable
             else context.Abort();
         }
         finally { gate.Release(); }
+    }
+
+    private static async Task WriteOutputs(HttpContext context, IDisposableReadOnlyCollection<DisposableNamedOnnxValue> outputs)
+    {
+        var tensors = new List<(TensorMeta Meta, float[] Data)>();
+        long total = 0;
+        foreach (var output in outputs)
+        {
+            var tensor = output.AsTensor<float>();
+            var count = tensor.Length;
+            total += count * sizeof(float);
+            if (total > MaxTensorBytes) throw new InvalidDataException("Native output exceeds limit");
+            tensors.Add((new TensorMeta(output.Name, tensor.Dimensions.ToArray(), "float32", checked((int)(count * sizeof(float)))), tensor.ToArray()));
+        }
+        var header = JsonSerializer.SerializeToUtf8Bytes(tensors.Select(x => x.Meta), Json);
+        if (header.Length > MaxHeader) throw new InvalidDataException("Native header exceeds limit");
+        var prefix = new byte[4];
+        BinaryPrimitives.WriteInt32LittleEndian(prefix, header.Length);
+        context.Response.ContentType = "application/octet-stream";
+        context.Response.ContentLength = 4 + header.Length + total;
+        await context.Response.Body.WriteAsync(prefix, context.RequestAborted);
+        await context.Response.Body.WriteAsync(header, context.RequestAborted);
+        foreach (var (meta, data) in tensors)
+        {
+            var buffer = new byte[meta.Bytes];
+            Buffer.BlockCopy(data, 0, buffer, 0, meta.Bytes);
+            await context.Response.Body.WriteAsync(buffer, context.RequestAborted);
+        }
+
     }
 
     private static List<NamedOnnxValue> ReadTensors(byte[] packet, InferenceSession session)

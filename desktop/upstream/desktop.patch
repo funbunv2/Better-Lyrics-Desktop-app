@@ -633,7 +633,7 @@ new file mode 100644
 +  { id: "updates", title: "App updates", description: "Check for newer Windows releases.", keywords: "version update install" },
 +  { id: "autoUpdates", title: "Check for updates on startup", description: "Look for new versions when Composer opens.", keywords: "automatic update" },
 +  { id: "rememberWindow", title: "Remember window size and position", description: "Restore the last window layout when Composer opens.", keywords: "window maximize display" },
-+  { id: "nativeModelInference", title: "Native model acceleration (beta)", description: "Try DirectML for vocal separation, lyric alignment, pitch and beat detection. Uses the existing engine if native inference fails.", keywords: "GPU acceleration model DirectML native hardware" },
++  { id: "nativeModelInference", title: "Native model acceleration (beta)", description: "Run models directly in the Windows app using DirectML. Native CPU fallback only; no WebGPU inference. Restart Composer after changing this setting.", keywords: "GPU acceleration model DirectML native hardware" },
 +  { id: "data", title: "Local app data", description: "Open the folder containing your local profile and projects.", keywords: "storage projects folder data" },
 +  { id: "exports", title: "Default export and backup folder", description: "Choose where Windows opens the Save dialog.", keywords: "storage files backup export folder save" },
 +] as const;
@@ -1668,7 +1668,7 @@ index f7d99d7..399311a 100644
 diff --git a/src/audio/ort-runtime.ts b/src/audio/ort-runtime.ts
 --- a/src/audio/ort-runtime.ts
 +++ b/src/audio/ort-runtime.ts
-@@ -1,132 +1,141 @@
+@@ -1,132 +1,149 @@
 -import { watchGpuDeviceErrors } from "@/audio/gpu-device-errors";
 -import { recordKernel } from "@/audio/separation/gpu-profile";
 -
@@ -1801,11 +1801,11 @@ diff --git a/src/audio/ort-runtime.ts b/src/audio/ort-runtime.ts
 -
 -export { WEBGPU_POWER_PREFERENCE, createChainedWebGpuSession, createSession, loadOrt, releaseWebGpu };
 -export type { Backend, GpuDeviceLike, Ort, OrtSession, OrtTensor };
-+import { openNativeSession, nativeModelsEnabled } from "@/audio/native-model-runtime";
++import { openNativeSession } from "@/audio/native-model-runtime";
 +import { watchGpuDeviceErrors } from "@/audio/gpu-device-errors";
 +import { recordKernel } from "@/audio/separation/gpu-profile";
 +
-+type Backend = "webgpu" | "wasm";
++type Backend = "webgpu" | "wasm" | "native";
 +
 +interface OrtTensor {
 +  data: Float32Array;
@@ -1835,6 +1835,7 @@ diff --git a/src/audio/ort-runtime.ts b/src/audio/ort-runtime.ts
 +  run(feeds: Record<string, OrtTensor>): Promise<Record<string, OrtTensor>>;
 +  release?(): Promise<void>;
 +  native?: boolean;
++  nativeId?: string;
 +}
 +
 +interface Ort {
@@ -1872,6 +1873,16 @@ diff --git a/src/audio/ort-runtime.ts b/src/audio/ort-runtime.ts
 +}
 +
 +async function loadOrt(backend: Backend, profile: boolean): Promise<Ort> {
++  if (backend === "native") {
++    // The editor only constructs CPU tensor descriptors. No browser ONNX runtime or GPU device is loaded.
++    const Tensor = class {
++      constructor(readonly type: string, readonly data: Float32Array | BigInt64Array, readonly dims: number[]) {}
++    } as unknown as Ort["Tensor"];
++    return {
++      Tensor, env: { wasm: {} },
++      InferenceSession: { async create(bytes) { return openNativeSession(bytes); } },
++    };
++  }
 +  const cached = loaded[backend];
 +  if (cached) return cached;
 +  if (backend === "webgpu") watchGpuDeviceErrors();
@@ -1891,11 +1902,8 @@ diff --git a/src/audio/ort-runtime.ts b/src/audio/ort-runtime.ts
 +  return candidate;
 +}
 +
-+async function createSession(runtime: Ort, modelBytes: ArrayBuffer, backend: Backend, preferNative = backend === "webgpu"): Promise<OrtSession> {
-+  if (preferNative && await nativeModelsEnabled()) {
-+    const native = await openNativeSession(modelBytes, () => createSession(runtime, modelBytes, backend, false));
-+    if (native) return native;
-+  }
++async function createSession(runtime: Ort, modelBytes: ArrayBuffer, backend: Backend): Promise<OrtSession> {
++  if (backend === "native") return openNativeSession(modelBytes);
 +  if (backend === "webgpu") webGpuSessionTried = true;
 +  // WebGPU alone: with "wasm" listed too, ORT quietly opens the model on the CPU when WebGPU fails to start, and the
 +  // caller couldn't say why. Operators WebGPU lacks still run on the CPU either way.
@@ -1946,7 +1954,7 @@ diff --git a/src/audio/ort-runtime.ts b/src/audio/ort-runtime.ts
 diff --git a/src/audio/pitch/pitch-worker.ts b/src/audio/pitch/pitch-worker.ts
 --- a/src/audio/pitch/pitch-worker.ts
 +++ b/src/audio/pitch/pitch-worker.ts
-@@ -1,99 +1,96 @@
+@@ -1,99 +1,98 @@
 -/// <reference lib="webworker" />
 -import { loadOrt } from "@/audio/ort-runtime";
 -import { inferPitchWindow, pitchRange } from "@/audio/pitch/swift-f0-inference";
@@ -2047,6 +2055,7 @@ diff --git a/src/audio/pitch/pitch-worker.ts b/src/audio/pitch/pitch-worker.ts
 -
 -export type { PitchWorkerRequest, PitchWorkerResult };
 +/// <reference lib="webworker" />
++import { nativeModelsEnabled } from "@/audio/native-model-runtime";
 +import { createSession, loadOrt } from "@/audio/ort-runtime";
 +import { inferPitchWindow, pitchRange } from "@/audio/pitch/swift-f0-inference";
 +import { nextChunk } from "@/domain/spectrum/chunk-order";
@@ -2102,8 +2111,9 @@ diff --git a/src/audio/pitch/pitch-worker.ts b/src/audio/pitch/pitch-worker.ts
 +  const silent = silenceMask(audio16k, frameCount);
 +  post({ type: "frames", frameCount, loudnessDb: frameLoudnessDb(audio16k, frameCount) });
 +  // The small model normally uses WASM; the desktop beta can try native acceleration.
-+  const ort = await loadOrt("wasm", false);
-+  const session = await createSession(ort, await readModel(), "wasm", true);
++  const backend = await nativeModelsEnabled() ? "native" : "wasm";
++  const ort = await loadOrt(backend, false);
++  const session = await createSession(ort, await readModel(), backend);
 +  const range = pitchRange(ort);
 +  const windows = inferenceWindows(audio16k.length, STREAM_WINDOW_FRAMES);
 +  const pending = new Set(windows.keys());
@@ -2146,7 +2156,7 @@ diff --git a/src/audio/pitch/pitch-worker.ts b/src/audio/pitch/pitch-worker.ts
 diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separation/roformer/session-chain.ts
 --- a/src/audio/separation/roformer/session-chain.ts
 +++ b/src/audio/separation/roformer/session-chain.ts
-@@ -1,109 +1,133 @@
+@@ -1,109 +1,137 @@
 -import {
 -  type GpuDeviceLike,
 -  type Ort,
@@ -2256,7 +2266,7 @@ diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separati
 -
 -export { loadSessionChain, runSessionChain };
 -export type { SessionChain };
-+import { nativeModelsEnabled, openNativeSession } from "@/audio/native-model-runtime";
++import { openNativeSession, runNativeChain } from "@/audio/native-model-runtime";
 +import {
 +  type GpuDeviceLike,
 +  type Ort,
@@ -2301,9 +2311,9 @@ diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separati
 +  runtime: Ort,
 +  parts: readonly CachedModel[],
 +  options: LoadOptions,
-+  allowNative = true,
++  native = false,
 +): Promise<SessionChain> {
-+  if (allowNative && await nativeModelsEnabled()) {
++  if (native) {
 +    const sessions: OrtSession[] = [];
 +    const total = parts.reduce((sum, part) => sum + part.approxBytes, 0);
 +    let done = 0;
@@ -2311,8 +2321,7 @@ diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separati
 +      for (const part of parts) {
 +        options.signal.throwIfAborted();
 +        const bytes = await readPart(part, options, loaded => options.onProgress(done + loaded, total));
-+        const session = await openNativeSession(bytes);
-+        if (!session) throw new Error("Native RoFormer graph unavailable");
++        const session = await openNativeSession(bytes, { retryCpu: false });
 +        sessions.push(session);
 +        options.signal.throwIfAborted();
 +        done += part.approxBytes;
@@ -2321,7 +2330,7 @@ diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separati
 +    } catch (error) {
 +      await releaseSessionChain(sessions);
 +      options.signal.throwIfAborted();
-+      console.warn("[roformer] Falling back to WebGPU", error);
++      throw error;
 +    }
 +  }
 +  const total = parts.reduce((sum, part) => sum + part.approxBytes, 0);
@@ -2361,6 +2370,11 @@ diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separati
 +  isCancelled: () => boolean,
 +): Promise<Float32Array | null> {
 +  let input: OrtTensor = new runtime.Tensor("float32", features, [1, RF_FRAMES, features.length / RF_FRAMES]);
++  if (chain.native) {
++    if (isCancelled()) return null;
++    const result = await runNativeChain(chain.sessions, input);
++    return isCancelled() ? null : result;
++  }
 +  for (const [index, session] of chain.sessions.entries()) {
 +    let outputs: Record<string, OrtTensor>;
 +    try {
@@ -2393,7 +2407,7 @@ diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separati
 diff --git a/src/audio/separation/roformer/worker.ts b/src/audio/separation/roformer/worker.ts
 --- a/src/audio/separation/roformer/worker.ts
 +++ b/src/audio/separation/roformer/worker.ts
-@@ -1,229 +1,255 @@
+@@ -1,229 +1,231 @@
 -/// <reference lib="webworker" />
 -import { type ShutdownReply, type ShutdownRequest, answerShutdown } from "@/audio/end-worker";
 -import { type Ort, loadOrt } from "@/audio/ort-runtime";
@@ -2625,13 +2639,14 @@ diff --git a/src/audio/separation/roformer/worker.ts b/src/audio/separation/rofo
 -export type { InboundMessage, OutboundMessage };
 +/// <reference lib="webworker" />
 +import { type ShutdownReply, type ShutdownRequest, answerShutdown } from "@/audio/end-worker";
++import { nativeModelsEnabled } from "@/audio/native-model-runtime";
 +import { type Ort, loadOrt } from "@/audio/ort-runtime";
 +import { getModelBaseUrl } from "@/audio/separation/model-registry";
 +import { demixPlan } from "@/audio/separation/roformer/demix";
 +import { DspLane } from "@/audio/separation/roformer/dsp-lane";
 +import type { PreparedChunk } from "@/audio/separation/roformer/dsp-worker";
 +import { roformerParts } from "@/audio/separation/roformer/model-parts";
-+import { type SessionChain, loadSessionChain, runSessionChain, releaseSessionChain } from "@/audio/separation/roformer/session-chain";
++import { type SessionChain, loadSessionChain, runSessionChain } from "@/audio/separation/roformer/session-chain";
 +import { describeError, log } from "@/audio/separation/worker-log";
 +
 +declare const self: DedicatedWorkerGlobalScope;
@@ -2703,14 +2718,15 @@ diff --git a/src/audio/separation/roformer/worker.ts b/src/audio/separation/rofo
 +  }
 +  const baseUrl = getModelBaseUrl();
 +  if (!baseUrl) throw Object.assign(new Error("VITE_VOCAL_MODEL_BASE_URL is not configured."), { code: "no-base-url" });
-+  runtime ??= await loadOrt("webgpu", false);
++  const native = await nativeModelsEnabled();
++  runtime ??= await loadOrt(native ? "native" : "webgpu", false);
 +  const controller = new AbortController();
 +  const watch = setInterval(() => isCancelled() && controller.abort(), 250);
 +  try {
 +    chain = await loadSessionChain(runtime, roformerParts(baseUrl), {
 +      signal: controller.signal,
 +      onProgress: (loaded, total) => post({ type: "progress", seq, loaded, total }),
-+    });
++    }, native);
 +  } finally {
 +    clearInterval(watch);
 +  }
@@ -2817,33 +2833,7 @@ diff --git a/src/audio/separation/roformer/worker.ts b/src/audio/separation/rofo
 +  try {
 +    if (request.type === "init") await init(seq, isCancelled);
 +    else {
-+      let vocals: Float32Array[] | null;
-+      try {
-+        // loadSong transfers ownership of its channel buffers to the DSP worker.
-+        // Preserve the originals only for the native attempt, which may retry with WebGPU.
-+        const channels = chain?.native ? request.channels.map(channel => new Float32Array(channel)) : request.channels;
-+        vocals = await separate(seq, channels, request.totalFrames, isCancelled);
-+      } catch (error) {
-+        if (!chain?.native || isCancelled() || !runtime) throw error;
-+        await releaseSessionChain(chain.sessions);
-+        chain = null;
-+        const baseUrl = getModelBaseUrl();
-+        if (!baseUrl) throw error;
-+        const controller = new AbortController();
-+        const watch = setInterval(() => isCancelled() && controller.abort(), 250);
-+        try {
-+          chain = await loadSessionChain(runtime, roformerParts(baseUrl), {
-+            signal: controller.signal,
-+            onProgress: () => {},
-+          }, false);
-+        } finally { clearInterval(watch); }
-+        if (isCancelled()) {
-+          post({ type: "cancelled", seq });
-+          return;
-+        }
-+        post({ type: "progress", seq, loaded: 0, total: demixPlan(request.totalFrames).starts.length });
-+        vocals = await separate(seq, request.channels, request.totalFrames, isCancelled);
-+      }
++      const vocals = await separate(seq, request.channels, request.totalFrames, isCancelled);
 +      if (!vocals) post({ type: "cancelled", seq });
 +      else
 +        post(
@@ -2882,7 +2872,7 @@ diff --git a/src/audio/separation/roformer/worker.ts b/src/audio/separation/rofo
 diff --git a/src/audio/open-model-session.ts b/src/audio/open-model-session.ts
 --- a/src/audio/open-model-session.ts
 +++ b/src/audio/open-model-session.ts
-@@ -1,54 +1,62 @@
+@@ -1,54 +1,60 @@
 -import { gpuFailureReason } from "@/audio/gpu-device-errors";
 -import { type Backend, type Ort, type OrtSession, createSession, loadOrt } from "@/audio/ort-runtime";
 -import type { BackendChoice } from "@/audio/separation/backend-selection";
@@ -2937,7 +2927,7 @@ diff --git a/src/audio/open-model-session.ts b/src/audio/open-model-session.ts
 -// -- Exports ------------------------------------------------------------------
 -
 -export { openModelSession };
-+import { nativeModelsEnabled } from "@/audio/native-model-runtime";
++import { openNativeSession } from "@/audio/native-model-runtime";
 +import { gpuFailureReason } from "@/audio/gpu-device-errors";
 +import { type Backend, type Ort, type OrtSession, createSession, loadOrt } from "@/audio/ort-runtime";
 +import type { BackendChoice } from "@/audio/separation/backend-selection";
@@ -2968,12 +2958,10 @@ diff --git a/src/audio/open-model-session.ts b/src/audio/open-model-session.ts
 +  options: OpenOptions,
 +): Promise<OpenedModel | null> {
 +  const profile = options.profile ?? false;
-+  // Native acceleration can be available even if WebGPU is not. Explicit CPU requests still win.
-+  if (choice.backend === "wasm" && !choice.requested && await nativeModelsEnabled()) {
-+    const nativeRuntime = await loadOrt("wasm", profile);
-+    const session = await createSession(nativeRuntime, modelBytes, "wasm", true);
-+    if (session.native) return { runtime: nativeRuntime, session, backend: "wasm" };
-+    await session.release?.();
++  if (choice.backend === "native") {
++    const runtime = await loadOrt("native", false);
++    const session = await openNativeSession(modelBytes, { cpuOnly: choice.cpuOnly });
++    return { runtime, session, backend: "native" };
 +  }
 +  let runtime: Ort | null = null;
 +  if (choice.backend === "webgpu") {
@@ -3003,7 +2991,7 @@ diff --git a/src/audio/open-model-session.ts b/src/audio/open-model-session.ts
 diff --git a/src/audio/separation/roformer/availability.ts b/src/audio/separation/roformer/availability.ts
 --- a/src/audio/separation/roformer/availability.ts
 +++ b/src/audio/separation/roformer/availability.ts
-@@ -1,39 +1,41 @@
+@@ -1,39 +1,42 @@
 -import { type BackendChoice, chooseBackend } from "@/audio/separation/backend-selection";
 -
 -// -- Types --------------------------------------------------------------------
@@ -3062,6 +3050,7 @@ diff --git a/src/audio/separation/roformer/availability.ts b/src/audio/separatio
 +
 +// Only an fp16 build fits in browser GPU memory, and WASM would take hours, so the model needs WebGPU with shader-f16.
 +function roformerSupport(choice: BackendChoice): RoformerSupport {
++  if (choice.backend === "native") return { supported: true };
 +  if (choice.backend !== "webgpu")
 +    return { supported: false, reason: "Needs WebGPU, which this browser can't use here." };
 +  if (!choice.hasShaderF16) return { supported: false, reason: "Needs a GPU with WebGPU shader-f16." };
@@ -3089,14 +3078,14 @@ diff --git a/src/audio/native-model-runtime.ts b/src/audio/native-model-runtime.
 new file mode 100644
 --- /dev/null
 +++ b/src/audio/native-model-runtime.ts
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,109 @@
 +import type { OrtSession, OrtTensor } from "@/audio/ort-runtime";
 +
 +const ROOT = "/__desktop/native-models";
 +const headers = { "X-Composer-Native": "1", "Content-Type": "application/octet-stream" };
 +const MAX_HEADER = 65536;
 +type TensorMeta = { name: string; dims: number[]; type: "float32" | "int64"; bytes: number };
-+type SessionMeta = { id: string; inputNames: string[]; outputNames: string[] };
++type SessionMeta = { id: string; inputNames: string[]; outputNames: string[]; provider: string };
 +
 +async function request(path: string, method: string, body?: Blob | ArrayBuffer, timeout = 120000) {
 +  const response = await fetch(ROOT + path, { method, headers, body, cache: "no-store", signal: AbortSignal.timeout(timeout) });
@@ -3106,8 +3095,10 @@ new file mode 100644
 +
 +export async function nativeModelsEnabled(): Promise<boolean> {
 +  if (import.meta.env.VITE_COMPOSER_DESKTOP !== "1" || typeof globalThis.location === "undefined") return false;
-+  try { await request("/enabled", "GET", undefined, 1500); return true; }
-+  catch { return false; }
++  const response = await fetch(ROOT + "/enabled", { headers, cache: "no-store", signal: AbortSignal.timeout(5000) });
++  if (response.status === 404) return false;
++  if (!response.ok) throw new Error("Native engine settings unavailable (" + response.status + ")");
++  return true;
 +}
 +
 +function packet(feeds: Record<string, OrtTensor>): Blob {
@@ -3147,39 +3138,218 @@ new file mode 100644
 +  return out;
 +}
 +
-+export async function openNativeSession(bytes: ArrayBuffer | Uint8Array, fallback?: () => Promise<OrtSession>): Promise<OrtSession | null> {
-+  let meta: SessionMeta;
-+  const close = async (id: string) => { try { await request("/close/" + id, "POST", undefined, 5000); } catch {} };
-+  try {
-+    const body = bytes instanceof ArrayBuffer ? bytes : new Blob([new Uint8Array(bytes)]);
-+    meta = await (await request("/open", "POST", body)).json() as SessionMeta;
++type OpenOptions = { cpuOnly?: boolean; retryCpu?: boolean };
++
++export async function openNativeSession(bytes: ArrayBuffer | Uint8Array, options: OpenOptions = {}): Promise<OrtSession> {
++  const body = bytes instanceof ArrayBuffer ? bytes : new Blob([new Uint8Array(bytes)]);
++  const open = async (cpu: boolean): Promise<SessionMeta> => {
++    const meta = await (await request("/open" + (cpu ? "?cpu=1" : ""), "POST", body, 180000)).json() as SessionMeta;
 +    if (!/^[a-f0-9]{32}$/.test(meta.id)) throw new Error("Invalid native session");
-+  } catch (error) {
-+    console.warn("[native-models] Could not open session", error);
-+    return null;
-+  }
-+  let alternative: Promise<OrtSession> | undefined;
++    console.info("[native-models] Opened " + meta.provider + " session");
++    return meta;
++  };
++  let meta = await open(options.cpuOnly === true);
 +  let released = false;
 +  let nativeOpen = true;
-+  const closeNative = async () => { if (nativeOpen) { nativeOpen = false; await close(meta.id); } };
-+  return {
-+    native: true, inputNames: meta.inputNames, outputNames: meta.outputNames,
++  const close = async () => {
++    if (!nativeOpen) return;
++    nativeOpen = false;
++    try { await request("/close/" + meta.id, "POST", undefined, 5000); } catch {}
++  };
++  const session: OrtSession = {
++    native: true,
++    get nativeId() { return meta.id; },
++    get inputNames() { return meta.inputNames; },
++    get outputNames() { return meta.outputNames; },
 +    async run(feeds) {
 +      if (released) throw new Error("Model session released");
-+      if (alternative) return (await alternative).run(feeds);
-+      try { return unpack(await (await request("/run/" + meta.id, "POST", packet(feeds))).arrayBuffer()); }
++      const run = async () => unpack(await (await request("/run/" + meta.id, "POST", packet(feeds))).arrayBuffer());
++      try { return await run(); }
 +      catch (error) {
-+        await closeNative();
-+        if (!fallback) throw error;
-+        console.warn("[native-models] Retrying with existing engine", error);
-+        alternative ??= fallback();
-+        return (await alternative).run(feeds);
++        await close();
++        if (meta.provider === "CPU" || options.retryCpu === false || released) throw error;
++        console.warn("[native-models] DirectML failed; retrying on native CPU", error);
++        meta = await open(true);
++        nativeOpen = true;
++        return run();
 +      }
 +    },
-+    async release() {
-+      released = true;
-+      await closeNative();
-+      if (alternative) await (await alternative).release?.();
-+    },
++    async release() { released = true; await close(); },
++  };
++  return session;
++}
++
++export async function runNativeChain(sessions: readonly OrtSession[], input: OrtTensor): Promise<Float32Array> {
++  const ids = sessions.map(session => session.nativeId);
++  if (!ids.length || ids.some(id => !id)) throw new Error("Missing native graph session");
++  const result = unpack(await (await request("/chain?ids=" + ids.join(","), "POST",
++    packet({ [sessions[0].inputNames[0]]: input }), 180000)).arrayBuffer());
++  const output = result[sessions[sessions.length - 1].outputNames[0]];
++  if (!output) throw new Error("Native RoFormer output is missing");
++  return output.data;
++}
+
+diff --git a/src/audio/separation/backend-selection.ts b/src/audio/separation/backend-selection.ts
+--- a/src/audio/separation/backend-selection.ts
++++ b/src/audio/separation/backend-selection.ts
+@@ -1,78 +1,82 @@
+-import { type Backend, WEBGPU_POWER_PREFERENCE } from "@/audio/ort-runtime";
+-import { describeError } from "@/audio/separation/worker-log";
+-import type { HtdemucsVariant } from "@/audio/separation/model-registry";
+-
+-type BackendChoice =
+-  | { backend: "webgpu"; adapterLabel: string; hasTimestampQuery: boolean | null; hasShaderF16: boolean }
+-  /** `requested` when the CPU was asked for, so the reason isn't news. */
+-  | { backend: Extract<Backend, "wasm">; reason: string; requested?: true };
+-
+-interface GpuAdapterInfoLike {
+-  vendor?: string;
+-  architecture?: string;
+-  description?: string;
+-  isFallbackAdapter?: boolean;
+-}
+-
+-interface GpuAdapterLike {
+-  features?: { has(feature: string): boolean };
+-  isFallbackAdapter?: boolean;
+-  info?: GpuAdapterInfoLike;
+-  requestAdapterInfo?: () => Promise<GpuAdapterInfoLike>;
+-}
+-
+-// A software adapter (e.g. Linux Chrome without Vulkan) stalls HTDemucs for minutes, so use WASM.
+-async function chooseBackend(forceWasm: boolean | undefined): Promise<BackendChoice> {
+-  if (forceWasm) return { backend: "wasm", reason: "WASM was requested explicitly", requested: true };
+-  const gpu = (navigator as Navigator & { gpu?: { requestAdapter(o?: object): Promise<GpuAdapterLike | null> } }).gpu;
+-  if (!gpu) return { backend: "wasm", reason: "WebGPU is not available in this browser" };
+-
+-  let adapter: GpuAdapterLike | null;
+-  try {
+-    adapter = await gpu.requestAdapter({ powerPreference: WEBGPU_POWER_PREFERENCE });
+-  } catch (err) {
+-    return { backend: "wasm", reason: `requesting a WebGPU adapter failed (${describeError(err)})` };
+-  }
+-  if (!adapter) {
+-    return {
+-      backend: "wasm",
+-      reason: "no WebGPU adapter is available (on Linux Chrome, try enabling chrome://flags/#enable-vulkan)",
+-    };
+-  }
+-
+-  const info = adapter.info ?? (await adapter.requestAdapterInfo?.().catch(() => undefined));
+-  const adapterLabel = [info?.vendor, info?.architecture, info?.description].filter(Boolean).join(" ") || "unknown GPU";
+-  if (adapter.isFallbackAdapter ?? info?.isFallbackAdapter) {
+-    return {
+-      backend: "wasm",
+-      reason: `WebGPU only offers a software adapter (${adapterLabel}), which runs on the CPU and is too slow for this model (on Linux Chrome, try enabling chrome://flags/#enable-vulkan)`,
+-    };
+-  }
+-  return {
+-    backend: "webgpu",
+-    adapterLabel,
+-    hasTimestampQuery: adapter.features?.has("timestamp-query") ?? null,
+-    hasShaderF16: adapter.features?.has("shader-f16") ?? false,
+-  };
+-}
+-
+-// fp16 needs WebGPU shader-f16, and on WASM it is about 4x slower than fp32, so both cases run fp32 instead.
+-function runnableVariant(
+-  variant: HtdemucsVariant,
+-  choice: BackendChoice,
+-): { variant: HtdemucsVariant; fallbackReason: string | null } {
+-  if (variant !== "fp16") return { variant, fallbackReason: null };
+-  if (choice.backend === "wasm") {
+-    return { variant: "fp32", fallbackReason: "the fp16 vocal model is slow on WASM (CPU), so using fp32" };
+-  }
+-  if (!choice.hasShaderF16) {
+-    return {
+-      variant: "fp32",
+-      fallbackReason: `this GPU (${choice.adapterLabel}) has no WebGPU shader-f16 support, so using the fp32 vocal model`,
+-    };
+-  }
+-  return { variant, fallbackReason: null };
+-}
+-
+-export { chooseBackend, runnableVariant };
+-export type { BackendChoice };
++import { nativeModelsEnabled } from "@/audio/native-model-runtime";
++import { type Backend, WEBGPU_POWER_PREFERENCE } from "@/audio/ort-runtime";
++import { describeError } from "@/audio/separation/worker-log";
++import type { HtdemucsVariant } from "@/audio/separation/model-registry";
++
++type BackendChoice =
++  | { backend: "native"; cpuOnly: boolean }
++  | { backend: "webgpu"; adapterLabel: string; hasTimestampQuery: boolean | null; hasShaderF16: boolean }
++  /** `requested` when the CPU was asked for, so the reason isn't news. */
++  | { backend: Extract<Backend, "wasm">; reason: string; requested?: true };
++
++interface GpuAdapterInfoLike {
++  vendor?: string;
++  architecture?: string;
++  description?: string;
++  isFallbackAdapter?: boolean;
++}
++
++interface GpuAdapterLike {
++  features?: { has(feature: string): boolean };
++  isFallbackAdapter?: boolean;
++  info?: GpuAdapterInfoLike;
++  requestAdapterInfo?: () => Promise<GpuAdapterInfoLike>;
++}
++
++// A software adapter (e.g. Linux Chrome without Vulkan) stalls HTDemucs for minutes, so use WASM.
++async function chooseBackend(forceWasm: boolean | undefined): Promise<BackendChoice> {
++  if (await nativeModelsEnabled()) return { backend: "native", cpuOnly: !!forceWasm };
++  if (forceWasm) return { backend: "wasm", reason: "WASM was requested explicitly", requested: true };
++  const gpu = (navigator as Navigator & { gpu?: { requestAdapter(o?: object): Promise<GpuAdapterLike | null> } }).gpu;
++  if (!gpu) return { backend: "wasm", reason: "WebGPU is not available in this browser" };
++
++  let adapter: GpuAdapterLike | null;
++  try {
++    adapter = await gpu.requestAdapter({ powerPreference: WEBGPU_POWER_PREFERENCE });
++  } catch (err) {
++    return { backend: "wasm", reason: `requesting a WebGPU adapter failed (${describeError(err)})` };
++  }
++  if (!adapter) {
++    return {
++      backend: "wasm",
++      reason: "no WebGPU adapter is available (on Linux Chrome, try enabling chrome://flags/#enable-vulkan)",
++    };
++  }
++
++  const info = adapter.info ?? (await adapter.requestAdapterInfo?.().catch(() => undefined));
++  const adapterLabel = [info?.vendor, info?.architecture, info?.description].filter(Boolean).join(" ") || "unknown GPU";
++  if (adapter.isFallbackAdapter ?? info?.isFallbackAdapter) {
++    return {
++      backend: "wasm",
++      reason: `WebGPU only offers a software adapter (${adapterLabel}), which runs on the CPU and is too slow for this model (on Linux Chrome, try enabling chrome://flags/#enable-vulkan)`,
++    };
++  }
++  return {
++    backend: "webgpu",
++    adapterLabel,
++    hasTimestampQuery: adapter.features?.has("timestamp-query") ?? null,
++    hasShaderF16: adapter.features?.has("shader-f16") ?? false,
 +  };
 +}
++
++// fp16 needs WebGPU shader-f16, and on WASM it is about 4x slower than fp32, so both cases run fp32 instead.
++function runnableVariant(
++  variant: HtdemucsVariant,
++  choice: BackendChoice,
++): { variant: HtdemucsVariant; fallbackReason: string | null } {
++  if (variant !== "fp16") return { variant, fallbackReason: null };
++  if (choice.backend === "native") return { variant: "fp32", fallbackReason: "using the native-compatible fp32 model" };
++  if (choice.backend === "wasm") {
++    return { variant: "fp32", fallbackReason: "the fp16 vocal model is slow on WASM (CPU), so using fp32" };
++  }
++  if (!choice.hasShaderF16) {
++    return {
++      variant: "fp32",
++      fallbackReason: `this GPU (${choice.adapterLabel}) has no WebGPU shader-f16 support, so using the fp32 vocal model`,
++    };
++  }
++  return { variant, fallbackReason: null };
++}
++
++export { chooseBackend, runnableVariant };
++export type { BackendChoice };

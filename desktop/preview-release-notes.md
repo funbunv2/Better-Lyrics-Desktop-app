@@ -1,4 +1,8 @@
-# Setup and vocal separation beta
+# Native GPU and setup beta
+
+- Native model mode now uses Windows DirectML directly, with native CPU fallback instead of browser GPU inference.
+- RoFormer runs its full graph chain in the native engine to avoid sending intermediate tensors back through WebView2.
+- Chooses the hardware GPU with the most dedicated VRAM.
 
 - Fixed the high-quality vocal model retry using audio buffers that were already transferred to another worker.
 
