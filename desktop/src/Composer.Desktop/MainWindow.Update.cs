@@ -95,7 +95,7 @@ public partial class MainWindow
             Close();
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-        catch (Exception error) when (error is HttpRequestException or IOException or UnauthorizedAccessException
+        catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or UnauthorizedAccessException
             or JsonException or InvalidOperationException or KeyNotFoundException or FormatException or OperationCanceledException
             or CryptographicException)
         {
