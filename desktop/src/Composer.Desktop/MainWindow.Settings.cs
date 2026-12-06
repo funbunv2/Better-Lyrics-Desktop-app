@@ -88,6 +88,20 @@ public partial class MainWindow
         StoreDesktopPreferences();
     }
 
+    private void SendDiskCapacity(string? id)
+    {
+        if (id is not { Length: <= 80 } || Editor.CoreWebView2 is not { } webView || !IsEditorAddress(webView.Source)) return;
+        long? freeBytes = null;
+        try
+        {
+            var root = Path.GetPathRoot(DesktopDataFolder);
+            if (!string.IsNullOrEmpty(root)) freeBytes = new DriveInfo(root).AvailableFreeSpace;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        { Trace.TraceWarning("Could not read disk free space: {0}", error.Message); }
+        webView.PostWebMessageAsJson(JsonSerializer.Serialize(new { kind = "desktop-disk-result", id, freeBytes }));
+    }
+
     private void SendDesktopSettings()
     {
         if (Editor.CoreWebView2 is not { } webView || !IsEditorAddress(webView.Source)) return;
@@ -111,7 +125,6 @@ public partial class MainWindow
             {
                 case "read": break;
                 case "updates": _ = CheckForUpdatesAsync(true); break;
-                case "discord": ShowDiscordSettings(); break;
                 case "autoUpdates":
                     desktopPreferences = desktopPreferences with { AutoUpdates = value };
                     StoreDesktopPreferences();

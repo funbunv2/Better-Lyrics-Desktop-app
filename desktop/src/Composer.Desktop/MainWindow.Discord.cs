@@ -7,7 +7,6 @@ namespace Composer.Desktop;
 public partial class MainWindow
 {
     private const int SystemCommandMessage = 0x0112;
-    private const int DiscordMenuCommand = 0x1F10;
     private const int UpdateMenuCommand = 0x1F20;
     private const uint MenuSeparator = 0x0800;
     private readonly DiscordPresence discordPresence = new();
@@ -19,19 +18,13 @@ public partial class MainWindow
         if (menu == IntPtr.Zero || HwndSource.FromHwnd(handle) is not { } source) return;
 
         AppendMenu(menu, MenuSeparator, 0, null);
-        AppendMenu(menu, 0, DiscordMenuCommand, "Discord Rich Presence…");
         AppendMenu(menu, 0, UpdateMenuCommand, "Check for updates…");
         source.AddHook(HandleDiscordMenu);
     }
 
     private IntPtr HandleDiscordMenu(IntPtr handle, int message, IntPtr command, IntPtr parameter, ref bool handled)
     {
-        if (message == SystemCommandMessage && (command.ToInt64() & 0xFFF0) == DiscordMenuCommand)
-        {
-            handled = true;
-            Dispatcher.InvokeAsync(ShowDiscordSettings);
-        }
-        else if (message == SystemCommandMessage && (command.ToInt64() & 0xFFF0) == UpdateMenuCommand)
+        if (message == SystemCommandMessage && (command.ToInt64() & 0xFFF0) == UpdateMenuCommand)
         {
             handled = true;
             Dispatcher.InvokeAsync(() => { _ = CheckForUpdatesAsync(true); });
@@ -39,12 +32,47 @@ public partial class MainWindow
         return IntPtr.Zero;
     }
 
-    private async void ShowDiscordSettings()
+    private void SendDiscordSettings(string? error = null)
     {
-        var window = new DiscordPresenceWindow(discordPresence.Settings) { Owner = this };
-        if (window.ShowDialog() != true) return;
-        await discordPresence.ConfigureAsync(window.Settings);
-        SendPresencePreferences();
+        if (Editor.CoreWebView2 is not { } webView || !IsEditorAddress(webView.Source)) return;
+        var s = discordPresence.Settings;
+        webView.PostWebMessageAsJson(JsonSerializer.Serialize(new
+        {
+            kind = "discord-settings-state", error,
+            preferences = new { enabled = s.Enabled, showSongTitle = s.ShowSongTitle, showArtwork = s.ShowArtwork,
+                secondaryLine = s.SecondaryLine.ToString(), applicationId = s.ApplicationId },
+        }));
+    }
+
+    private bool savingDiscordSettings;
+    private async Task RunDiscordSettingsAsync(JsonElement request)
+    {
+        var command = ReadMessageString(request, "command");
+        if (command == "read") { SendDiscordSettings(); return; }
+        if (command != "save" || savingDiscordSettings || !request.TryGetProperty("preferences", out var p)
+            || p.ValueKind != JsonValueKind.Object) return;
+        var id = ReadMessageString(p, "applicationId")?.Trim();
+        if (!DiscordPresenceSettings.IsApplicationId(id) ||
+            !Enum.TryParse<DiscordSecondaryLine>(ReadMessageString(p, "secondaryLine"), out var line) || !Enum.IsDefined(line))
+        { SendDiscordSettings("Enter a valid numeric Discord Application ID and activity option."); return; }
+        if (!p.TryGetProperty("enabled", out var enabled) || enabled.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
+            || !p.TryGetProperty("showSongTitle", out var song) || song.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
+            || !p.TryGetProperty("showArtwork", out var art) || art.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        { SendDiscordSettings("Invalid Discord preferences."); return; }
+        savingDiscordSettings = true;
+        try
+        {
+            var updated = new DiscordPresenceSettings(id!, enabled.GetBoolean(), song.GetBoolean(), line, art.GetBoolean());
+            updated.Save();
+            await discordPresence.ConfigureAsync(updated);
+            SendPresencePreferences();
+            SendDiscordSettings();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            SendDiscordSettings("Could not save Discord settings: " + error.Message);
+        }
+        finally { savingDiscordSettings = false; }
     }
 
     private void SendPresencePreferences()

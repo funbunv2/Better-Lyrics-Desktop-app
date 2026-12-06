@@ -54,7 +54,8 @@ public partial class MainWindow : Window
 
             var data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Better Lyrics Composer", "WebView2");
-            var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: data);
+            var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: data,
+                options: new CoreWebView2EnvironmentOptions { AdditionalBrowserArguments = "--unlimited-storage" });
             if (!IsLoaded) return;
             await Editor.EnsureCoreWebView2Async(environment);
             if (!IsLoaded) return;
@@ -189,6 +190,14 @@ public partial class MainWindow : Window
             case "window-command":
                 var command = ReadMessageString(body, "command");
                 Dispatcher.InvokeAsync(() => RunWindowCommand(command));
+                break;
+            case "desktop-disk":
+                var diskId = ReadMessageString(body, "id");
+                Dispatcher.InvokeAsync(() => SendDiskCapacity(diskId));
+                break;
+            case "discord-settings":
+                var discordRequest = body.Clone();
+                Dispatcher.InvokeAsync(() => { _ = RunDiscordSettingsAsync(discordRequest); });
                 break;
             case "desktop-settings":
                 var settingsCommand = ReadMessageString(body, "command");

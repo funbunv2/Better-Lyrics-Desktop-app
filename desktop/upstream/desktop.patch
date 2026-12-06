@@ -552,7 +552,7 @@ index 99b6408..a191639 100644
 diff --git a/src/ui/settings-modal.tsx b/src/ui/settings-modal.tsx
 --- a/src/ui/settings-modal.tsx
 +++ b/src/ui/settings-modal.tsx
-@@ -12,110 +12,113 @@
+@@ -12,110 +12,116 @@
  import { SearchField } from "@/ui/search-field";
  import { BackToHelpChip } from "@/ui/settings/back-to-help-chip";
  import { ChangedSettings } from "@/ui/settings/changed-settings";
@@ -661,6 +661,7 @@ diff --git a/src/ui/settings-modal.tsx b/src/ui/settings-modal.tsx
 -          <SettingsSearchQueryContext value={settingsQuery}>
 -            {results ? <SettingsSearchResults results={results} /> : <SectionContent section={settingsSection} />}
 +import { DesktopSettings } from "@/ui/settings/desktop-settings";
++import { DiscordSettings } from "@/ui/settings/desktop-discord-settings";
 +import { ConfirmationsSection } from "@/ui/settings/confirmations-section";
 +import { countMatchesBySection, searchSettings } from "@/ui/settings/search-settings";
 +import { SettingsSearchQueryContext } from "@/ui/settings/settings-search-query";
@@ -690,6 +691,8 @@ diff --git a/src/ui/settings-modal.tsx b/src/ui/settings-modal.tsx
 +  switch (section) {
 +    case "general":
 +      return <><DesktopSettings /><SettingsSectionRows section={section} /></>;
++    case "discord":
++      return <DiscordSettings />;
 +    case "changed":
 +      return <ChangedSettings />;
 +    case "shortcuts":
@@ -766,7 +769,7 @@ diff --git a/src/ui/settings-modal.tsx b/src/ui/settings-modal.tsx
 +      >
 +        <div data-settings-content>
 +          <SettingsSearchQueryContext value={settingsQuery}>
-+            {results ? <><DesktopSettings query={settingsQuery} /><SettingsSearchResults results={results} /></> : <SectionContent section={settingsSection} />}
++            {results ? <><DesktopSettings query={settingsQuery} /><DiscordSettings query={settingsQuery} />{(results.settings.length + results.shortcuts.length > 0 || !/discord|rich presence/i.test(settingsQuery)) && <SettingsSearchResults results={results} />}</> : <SectionContent section={settingsSection} />}
            </SettingsSearchQueryContext>
          </div>
        </ModalNavLayout>
@@ -788,7 +791,7 @@ diff --git a/src/ui/settings/desktop-settings.tsx b/src/ui/settings/desktop-sett
 new file mode 100644
 --- /dev/null
 +++ b/src/ui/settings/desktop-settings.tsx
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,72 @@
 +import { Button } from "@/ui/button";
 +import { SettingRowLayout } from "@/ui/settings/setting-row-layout";
 +import { useEffect, useState } from "react";
@@ -809,7 +812,6 @@ new file mode 100644
 +  { id: "updates", title: "App updates", description: "Check for newer Windows releases.", keywords: "version update install" },
 +  { id: "autoUpdates", title: "Check for updates on startup", description: "Look for new versions when Composer opens.", keywords: "automatic update" },
 +  { id: "rememberWindow", title: "Remember window size and position", description: "Restore the last window layout when Composer opens.", keywords: "window maximize display" },
-+  { id: "discord", title: "Discord Rich Presence", description: "Choose what Composer shares with Discord.", keywords: "discord status privacy" },
 +  { id: "data", title: "Local app data", description: "Open the folder containing your local profile and projects.", keywords: "storage projects folder data" },
 +  { id: "exports", title: "Default export and backup folder", description: "Choose where native Save dialogs start.", keywords: "storage files backup export folder save" },
 +] as const;
@@ -852,7 +854,7 @@ new file mode 100644
 +            </div>
 +          ) : (
 +            <Button variant="secondary" size="lg" onClick={() => send(row.id)}>
-+              {row.id === "updates" ? "Check" : row.id === "discord" ? "Configure" : "Open folder"}
++              {row.id === "updates" ? "Check" : "Open folder"}
 +            </Button>
 +          )}
 +        </SettingRowLayout>
@@ -862,3 +864,395 @@ new file mode 100644
 +};
 +
 +export { DesktopSettings };
+diff --git a/src/stores/settings-catalog.ts b/src/stores/settings-catalog.ts
+--- a/src/stores/settings-catalog.ts
++++ b/src/stores/settings-catalog.ts
+@@ -7,70 +7,72 @@
+ type SettingsSectionId =
+   | "changed"
+   | "general"
+-  | "theme"
+-  | "shortcuts"
+-  | "confirmations"
+-  | "unison"
+-  | "lyrics"
+-  | "playback"
+-  | "sync"
+-  | "timeline"
+-  | "snap"
+-  | "spectrum"
+-  | "storage"
+-  | "models"
+-  | "advanced";
+-
+-interface SettingsSection {
+-  id: SettingsSectionId;
+-  label: string;
+-  heading?: string;
+-}
+-
+-type SettingsGroupId =
+-  | "Library"
+-  | "Projects"
+-  | "Reset"
+-  | "Lyrics"
+-  | "Groups"
+-  | "Resets"
+-  | "Background vocals"
+-  | "Seeking"
+-  | "View"
+-  | "Playhead"
+-  | "Editing"
+-  | "Snap to"
+-  | "Snap distance"
+-  | "Beat grid"
+-  | "Look"
+-  | "Analysis"
+-  | "Usage"
+-  | "Audio"
+-  | "Saving"
+-  | "Vocal separation"
+-  | "Auto-align"
+-  | "Beat detection";
+-
+-interface SettingEntryCommon {
+-  section: SettingsSectionId;
+-  label: string;
+-  keywords?: readonly string[];
+-  settingKey?: keyof SettingsState;
+-  readOn?: (state: SettingsState) => boolean;
+-  group?: SettingsGroupId;
+-  visibleWhen?: (state: SettingsState) => boolean;
+-}
+-
+-type SettingEntry =
+-  | (SettingEntryCommon & { description: string; descriptionFor?: never })
+-  | (SettingEntryCommon & { description?: never; descriptionFor: (state: SettingsState) => string });
+-
+-// -- Sections -----------------------------------------------------------------
+-
+-const SETTINGS_SECTIONS: readonly SettingsSection[] = [
+-  { id: "changed", label: "Changed" },
+-  { id: "general", label: "General", heading: "App" },
+-  { id: "theme", label: "Theme" },
++  | "discord"
++  | "theme"
++  | "shortcuts"
++  | "confirmations"
++  | "unison"
++  | "lyrics"
++  | "playback"
++  | "sync"
++  | "timeline"
++  | "snap"
++  | "spectrum"
++  | "storage"
++  | "models"
++  | "advanced";
++
++interface SettingsSection {
++  id: SettingsSectionId;
++  label: string;
++  heading?: string;
++}
++
++type SettingsGroupId =
++  | "Library"
++  | "Projects"
++  | "Reset"
++  | "Lyrics"
++  | "Groups"
++  | "Resets"
++  | "Background vocals"
++  | "Seeking"
++  | "View"
++  | "Playhead"
++  | "Editing"
++  | "Snap to"
++  | "Snap distance"
++  | "Beat grid"
++  | "Look"
++  | "Analysis"
++  | "Usage"
++  | "Audio"
++  | "Saving"
++  | "Vocal separation"
++  | "Auto-align"
++  | "Beat detection";
++
++interface SettingEntryCommon {
++  section: SettingsSectionId;
++  label: string;
++  keywords?: readonly string[];
++  settingKey?: keyof SettingsState;
++  readOn?: (state: SettingsState) => boolean;
++  group?: SettingsGroupId;
++  visibleWhen?: (state: SettingsState) => boolean;
++}
++
++type SettingEntry =
++  | (SettingEntryCommon & { description: string; descriptionFor?: never })
++  | (SettingEntryCommon & { description?: never; descriptionFor: (state: SettingsState) => string });
++
++// -- Sections -----------------------------------------------------------------
++
++const SETTINGS_SECTIONS: readonly SettingsSection[] = [
++  { id: "changed", label: "Changed" },
++  { id: "general", label: "General", heading: "App" },
++  { id: "theme", label: "Theme" },
++  ...(import.meta.env.VITE_COMPOSER_DESKTOP === "1" ? [{ id: "discord" as const, label: "Discord" }] : []),
+   { id: "shortcuts", label: "Shortcuts" },
+   { id: "confirmations", label: "Confirmations" },
+   { id: "unison", label: "Unison" },
+diff --git a/src/ui/settings/settings-section-icons.ts b/src/ui/settings/settings-section-icons.ts
+--- a/src/ui/settings/settings-section-icons.ts
++++ b/src/ui/settings/settings-section-icons.ts
+@@ -3,26 +3,28 @@
+ import {
+   IconAlertTriangle,
+   IconClock,
+-  IconCloudUpload,
+-  IconCpu,
+-  IconDeviceFloppy,
+-  IconFileText,
+-  IconGrain,
+-  IconKeyboard,
+-  IconLayoutRows,
+-  IconMagnet,
+-  IconPalette,
+-  IconPencilCog,
+-  IconPlayerPlayFilled,
+-  IconPlugConnected,
+-  IconSettings,
+-} from "@tabler/icons-react";
+-
+-// -- Icons ---------------------------------------------------------------------
+-
+-const SETTINGS_SECTION_ICONS: Record<SettingsSectionId, ModalNavSection["icon"]> = {
+-  changed: IconPencilCog,
+-  general: IconSettings,
++  IconBrandDiscord,
++  IconCloudUpload,
++  IconCpu,
++  IconDeviceFloppy,
++  IconFileText,
++  IconGrain,
++  IconKeyboard,
++  IconLayoutRows,
++  IconMagnet,
++  IconPalette,
++  IconPencilCog,
++  IconPlayerPlayFilled,
++  IconPlugConnected,
++  IconSettings,
++} from "@tabler/icons-react";
++
++// -- Icons ---------------------------------------------------------------------
++
++const SETTINGS_SECTION_ICONS: Record<SettingsSectionId, ModalNavSection["icon"]> = {
++  changed: IconPencilCog,
++  general: IconSettings,
++  discord: IconBrandDiscord,
+   theme: IconPalette,
+   shortcuts: IconKeyboard,
+   confirmations: IconAlertTriangle,
+diff --git a/src/stores/settings-catalog-entries-storage.ts b/src/stores/settings-catalog-entries-storage.ts
+--- a/src/stores/settings-catalog-entries-storage.ts
++++ b/src/stores/settings-catalog-entries-storage.ts
+@@ -27,32 +27,34 @@
+     description: "Ask the browser not to clear Composer's data when disk space runs low.",
+     keywords: ["persist", "persisted", "protect", "cleanup", "browser"],
+     group: "Usage",
+-  },
+-  keepYouTubeAudio: {
+-    section: "storage",
+-    label: "Keep YouTube audio",
+-    keywords: ["youtube", "cache"],
+-    settingKey: "keepYouTubeAudio",
+-    group: "Audio",
+-    descriptionFor: (state) => keepYouTubeAudioDescription(state.keepYouTubeAudio, state.experiments.youtubeBridge),
+-  },
+-  smartCleanup: {
+-    section: "storage",
+-    label: "Smart cleanup",
+-    description:
+-      "When space runs low or you pass the limit, remove vocal stems first, then YouTube audio you haven't opened in a while. Local files and the open project are never removed.",
+-    keywords: ["cleanup", "space"],
+-    settingKey: "smartCleanup",
+-    group: "Audio",
+-  },
+-  storageLimit: {
+-    section: "storage",
+-    label: "Storage limit",
+-    description: "Cleanup starts when your projects and stems pass this size. Downloaded models don't count.",
+-    keywords: ["limit", "quota"],
+-    settingKey: "storageLimit",
+-    group: "Audio",
+-    visibleWhen: (state) => state.smartCleanup,
++    visibleWhen: () => import.meta.env.VITE_COMPOSER_DESKTOP !== "1",
++  },
++  keepYouTubeAudio: {
++    section: "storage",
++    label: "Keep YouTube audio",
++    keywords: ["youtube", "cache"],
++    settingKey: "keepYouTubeAudio",
++    group: "Audio",
++    descriptionFor: (state) => keepYouTubeAudioDescription(state.keepYouTubeAudio, state.experiments.youtubeBridge),
++  },
++  smartCleanup: {
++    section: "storage",
++    label: "Smart cleanup",
++    description: import.meta.env.VITE_COMPOSER_DESKTOP === "1"
++      ? "When the drive runs low on space, remove unused vocal stems first, then cached YouTube audio. Local files and the open project are never removed."
++      : "When space runs low or you pass the limit, remove vocal stems first, then YouTube audio you haven't opened in a while. Local files and the open project are never removed.",
++    keywords: ["cleanup", "space"],
++    settingKey: "smartCleanup",
++    group: "Audio",
++  },
++  storageLimit: {
++    section: "storage",
++    label: "Storage limit",
++    description: "Cleanup starts when your projects and stems pass this size. Downloaded models don't count.",
++    keywords: ["limit", "quota"],
++    settingKey: "storageLimit",
++    group: "Audio",
++    visibleWhen: (state) => import.meta.env.VITE_COMPOSER_DESKTOP !== "1" && state.smartCleanup,
+   },
+   projectAudioList: {
+     section: "storage",
+diff --git a/src/hooks/useStorageMaintenance.ts b/src/hooks/useStorageMaintenance.ts
+--- a/src/hooks/useStorageMaintenance.ts
++++ b/src/hooks/useStorageMaintenance.ts
+@@ -18,7 +18,7 @@
+   const settings = useSettingsStore.getState();
+   return {
+     smartCleanup: settings.smartCleanup,
+-    limitBytes: storageLimitBytes(settings.storageLimit),
++    limitBytes: import.meta.env.VITE_COMPOSER_DESKTOP === "1" ? undefined : storageLimitBytes(settings.storageLimit),
+     isStemJobInUse,
+   };
+ }
+diff --git a/src/lib/browser-storage.ts b/src/lib/browser-storage.ts
+--- a/src/lib/browser-storage.ts
++++ b/src/lib/browser-storage.ts
+@@ -14,12 +14,36 @@
+   return typeof navigator === "undefined" ? undefined : navigator.storage;
+ }
+ 
+-// -- Reads --------------------------------------------------------------------
+-
+-async function readStorageEstimate(): Promise<StorageEstimateBytes | undefined> {
+-  const manager = storageManager();
+-  if (!manager || typeof manager.estimate !== "function") return undefined;
+-  const { usage, quota } = await manager.estimate();
++// -- Native disk capacity -----------------------------------------------------
++
++function desktopFreeBytes(): Promise<number | undefined> {
++  return new Promise((resolve) => {
++    const id = crypto.randomUUID();
++    const done = (value?: number) => {
++      clearTimeout(timeout);
++      window.removeEventListener("composer-desktop:disk-result", receive);
++      resolve(value);
++    };
++    const receive = (event: Event) => {
++      const result = (event as CustomEvent<{ id: string; freeBytes?: number }>).detail;
++      if (result?.id === id) done(typeof result.freeBytes === "number" && Number.isFinite(result.freeBytes) ? Math.max(0, result.freeBytes) : undefined);
++    };
++    const timeout = setTimeout(() => done(), 2000);
++    window.addEventListener("composer-desktop:disk-result", receive);
++    window.dispatchEvent(new CustomEvent("composer-desktop:disk-request", { detail: { id } }));
++  });
++}
++
++// -- Reads --------------------------------------------------------------------
++
++async function readStorageEstimate(): Promise<StorageEstimateBytes | undefined> {
++  const manager = storageManager();
++  if (!manager || typeof manager.estimate !== "function") return undefined;
++  const { usage, quota } = await manager.estimate();
++  if (import.meta.env.VITE_COMPOSER_DESKTOP === "1") {
++    const free = await desktopFreeBytes();
++    if (free !== undefined) return { usage: usage ?? 0, quota: (usage ?? 0) + free };
++  }
+   return usage === undefined || quota === undefined ? undefined : { usage, quota };
+ }
+ 
+diff --git a/src/ui/settings/desktop-discord-settings.tsx b/src/ui/settings/desktop-discord-settings.tsx
+new file mode 100644
+--- /dev/null
++++ b/src/ui/settings/desktop-discord-settings.tsx
+@@ -0,0 +1,73 @@
++import { Button } from "@/ui/button";
++import { SettingRowLayout } from "@/ui/settings/setting-row-layout";
++import { useEffect, useState } from "react";
++
++type DiscordPreferences = { enabled: boolean; showSongTitle: boolean; showArtwork: boolean; secondaryLine: string; applicationId: string };
++const extraLines = [
++  ["Activity", "Current activity"], ["LineCount", "Lyric line count"], ["SyncProgress", "Sync progress"],
++  ["ActivityAndProgress", "Activity and sync progress"], ["Artist", "Artist"], ["Album", "Album"], ["Hidden", "Hidden"],
++] as const;
++const inputStyle = "rounded-lg border border-(--divider) bg-(--layer-1) text-composer-text px-3 py-2 text-sm w-full";
++function send(command: string, preferences?: DiscordPreferences) {
++  window.dispatchEvent(new CustomEvent("composer-desktop:discord-command", { detail: { command, preferences } }));
++}
++
++const DiscordSettings: React.FC<{ query?: string }> = ({ query = "" }) => {
++  const [state, setState] = useState<DiscordPreferences>();
++  const [saved, setSaved] = useState<DiscordPreferences>();
++  const [error, setError] = useState("");
++  const [saving, setSaving] = useState(false);
++  const desktop = import.meta.env.VITE_COMPOSER_DESKTOP === "1";
++  useEffect(() => {
++    if (!desktop) return;
++    const receive = (event: Event) => {
++      const result = (event as CustomEvent<{ preferences: DiscordPreferences; error?: string }>).detail;
++      setSaving(false);
++      setError(result.error ?? "");
++      setSaved(result.preferences);
++      if (!result.error) setState(result.preferences);
++    };
++    window.addEventListener("composer-desktop:discord-state", receive);
++    send("read");
++    return () => window.removeEventListener("composer-desktop:discord-state", receive);
++  }, [desktop]);
++  if (!desktop || (query && !query.trim().toLowerCase().split(/\s+/).every(term => ("discord rich presence activity song title artwork extra line application id status progress privacy").includes(term)))) return null;
++  if (!state) return <p className="text-sm text-(--muted) py-4">Loading Discord settings…</p>;
++  const change = <K extends keyof DiscordPreferences,>(key: K, value: DiscordPreferences[K]) => setState(previous => previous ? { ...previous, [key]: value } : previous);
++  const dirty = JSON.stringify(state) !== JSON.stringify(saved);
++  const toggle = (key: "enabled" | "showSongTitle" | "showArtwork", title: string, description: string, disabled = false) => (
++    <SettingRowLayout>
++      <div><div className="text-sm font-medium">{title}</div><div className="text-xs text-(--muted) mt-1">{description}</div></div>
++      <Button variant="secondary" size="lg" disabled={disabled || saving} aria-pressed={state[key]} onClick={() => change(key, !state[key])}>{state[key] ? "On" : "Off"}</Button>
++    </SettingRowLayout>
++  );
++  return (
++    <section aria-label="Discord Rich Presence" className="py-3">
++      <h3 className="text-lg font-semibold">Discord Rich Presence</h3>
++      <p className="text-sm text-(--muted) mt-1 mb-3">Choose what appears in your Discord activity.</p>
++      <div className="divide-y divide-(--divider)">
++        {toggle("enabled", "Enable Discord Rich Presence", "Show Better Lyrics Composer in your Discord activity.")}
++        {toggle("showSongTitle", "Include current song title", "Share the song you are working on.", !state.enabled)}
++        {toggle("showArtwork", "Show album artwork", "Use available public artwork. Local-only artwork stays private.", !state.enabled || !state.showSongTitle)}
++        <SettingRowLayout>
++          <div><div className="text-sm font-medium">Extra line</div><div className="text-xs text-(--muted) mt-1">Choose the additional activity detail.</div></div>
++          <select aria-label="Extra line" className={inputStyle + " max-w-[210px]"} value={state.secondaryLine} disabled={!state.enabled || saving} onChange={e => change("secondaryLine", e.target.value)}>
++            {extraLines.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
++          </select>
++        </SettingRowLayout>
++        <div className="py-3.5">
++          <label className="text-sm font-medium block mb-1" htmlFor="discord-app-id">Discord Application ID</label>
++          <p className="text-xs text-(--muted) mb-2">The application used to display your activity.</p>
++          <input id="discord-app-id" className={inputStyle} inputMode="numeric" value={state.applicationId} disabled={saving} onChange={e => change("applicationId", e.target.value)} />
++        </div>
++      </div>
++      {error && <p role="alert" className="text-sm text-composer-negative py-2">{error}</p>}
++      <div className="flex items-center justify-end gap-2 pt-3">
++        <Button variant="secondary" size="lg" disabled={!dirty || saving} onClick={() => { setState(saved); setError(""); }}>Reset changes</Button>
++        <Button variant="secondary" size="lg" disabled={!dirty || saving} onClick={() => { setSaving(true); send("save", state); }}>{saving ? "Saving…" : "Save changes"}</Button>
++      </div>
++    </section>
++  );
++};
++
++export { DiscordSettings };

@@ -10,7 +10,7 @@ Windows needs the [Microsoft Edge WebView2 Evergreen Runtime](https://developer.
 
 ## Discord Rich Presence
 
-With Discord desktop open, Discord shows **Playing Better Lyrics Composer** and the elapsed session time. Composer shares the current song title and available artwork by default. Press **Alt+Space → Discord Rich Presence** to control sharing and choose the extra line. It can show the current activity, lyric line count, sync progress, activity and progress, artist, or album name. It can also be hidden.
+With Discord desktop open, Discord shows **Playing Better Lyrics Composer** and the elapsed session time. Composer shares the current song title and available artwork by default. Open **Settings → Discord** to control sharing and choose the extra line. It can show the current activity, lyric line count, sync progress, activity and progress, artist, or album name. It can also be hidden.
 
 With song and artwork sharing enabled, Composer uses the public Unison cover for a linked song when available, with MusicBrainz and YouTube artwork as fallbacks. Local-only cover images stay in Composer. The Composer icon fills in when artwork is unavailable. [Discord Rich Presence docs](https://github.com/discord/discord-api-docs/blob/main/developers/discord-social-sdk/development-guides/setting-rich-presence.mdx) · [MusicBrainz cover art](https://musicbrainz.org/doc/Cover_Art_Archive/API)
 
@@ -29,7 +29,7 @@ Run the commands from the `desktop` directory in the GitHub fork. The installer 
 
 ## Desktop settings
 
-Open Composer's Settings → General to find Windows desktop controls. Check for updates, toggle startup checks, remember window size and position, configure Discord Rich Presence, open the local data folder, or choose a default folder for native export and backup Save dialogs. These preferences are stored locally in `desktop-settings.json`. The existing WebView2 project database remains in its original profile; changing the export folder does not move projects. Save & Storage uses desktop-specific guidance instead of suggesting installation in a browser.
+Open Composer's Settings → General to find Windows desktop controls. Check for updates, toggle startup checks, remember window size and position, open the local data folder, or choose a default folder for native export and backup Save dialogs. These preferences are stored locally in `desktop-settings.json`. The existing WebView2 project database remains in its original profile; changing the export folder does not move projects. Discord Rich Presence has its own themed settings page. Save & Storage reports available space on the local profile's drive and does not apply Composer's optional storage cap. WebView2 is requested to use unlimited origin storage; actual behavior depends on the runtime. Smart cleanup remains available for low disk space or storage errors.
 
 ## App updates
 

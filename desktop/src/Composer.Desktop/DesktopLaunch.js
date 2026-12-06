@@ -7,6 +7,15 @@
     if (typeof command === "string") bridge.postMessage({ kind: "desktop-settings", command, value });
   });
 
+  window.addEventListener("composer-desktop:discord-command", (event) => {
+    const { command, preferences } = event.detail ?? {};
+    if (typeof command === "string") bridge.postMessage({ kind: "discord-settings", command, preferences });
+  });
+  window.addEventListener("composer-desktop:disk-request", (event) => {
+    const { id } = event.detail ?? {};
+    if (typeof id === "string") bridge.postMessage({ kind: "desktop-disk", id });
+  });
+
   let consumer;
   let presencePreferences = { enabled: false };
 
@@ -87,6 +96,12 @@
 
   bridge.addEventListener("message", (event) => {
     const { kind, id } = event.data ?? {};
+    if (kind === "discord-settings-state") {
+      window.dispatchEvent(new CustomEvent("composer-desktop:discord-state", { detail: event.data }));
+    }
+    if (kind === "desktop-disk-result") {
+      window.dispatchEvent(new CustomEvent("composer-desktop:disk-result", { detail: event.data }));
+    }
     if (kind === "desktop-settings-state") {
       window.dispatchEvent(new CustomEvent("composer-desktop:settings-state", { detail: event.data }));
     }
