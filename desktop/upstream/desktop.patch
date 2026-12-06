@@ -611,7 +611,7 @@ diff --git a/src/ui/settings/desktop-settings.tsx b/src/ui/settings/desktop-sett
 new file mode 100644
 --- /dev/null
 +++ b/src/ui/settings/desktop-settings.tsx
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,79 @@
 +import { VocalBenchmark } from "@/ui/settings/vocal-benchmark";
 +import { Button } from "@/ui/button";
 +import { SettingRowLayout } from "@/ui/settings/setting-row-layout";
@@ -621,7 +621,6 @@ new file mode 100644
 +  version: string;
 +  autoUpdates: boolean;
 +  rememberWindow: boolean;
-+  nativeModelInference: boolean;
 +  dataFolder: string;
 +  exportFolder: string;
 +};
@@ -634,7 +633,6 @@ new file mode 100644
 +  { id: "updates", title: "App updates", description: "Check for newer Windows releases.", keywords: "version update install" },
 +  { id: "autoUpdates", title: "Check for updates on startup", description: "Look for new versions when Composer opens.", keywords: "automatic update" },
 +  { id: "rememberWindow", title: "Remember window size and position", description: "Restore the last window layout when Composer opens.", keywords: "window maximize display" },
-+  { id: "nativeModelInference", title: "Native model acceleration (beta)", description: "Run models directly in the Windows app using DirectML. Native CPU fallback only; no WebGPU inference. Restart Composer after changing this setting.", keywords: "GPU acceleration model DirectML native hardware" },
 +  { id: "data", title: "Local app data", description: "Open the folder containing your local profile and projects.", keywords: "storage projects folder data" },
 +  { id: "exports", title: "Default export and backup folder", description: "Choose where Windows opens the Save dialog.", keywords: "storage files backup export folder save" },
 +] as const;
@@ -656,7 +654,7 @@ new file mode 100644
 +  }, [desktop]);
 +  if (!desktop) return null;
 +  const matches = desktopMatches(query);
-+  const benchmarkMatch = !query.trim() || /vocal|gpu|bench|test|separat|native|webgpu/i.test(query);
++  const benchmarkMatch = !query.trim() || /vocal|gpu|bench|test|separat|webgpu/i.test(query);
 +  if (!matches.length && !benchmarkMatch) return null;
 +  return (
 +    <section className="border-b border-(--divider) pb-2 mb-2" aria-label="Windows desktop">
@@ -672,7 +670,7 @@ new file mode 100644
 +              {row.id === "exports" && state && <div className="mt-1">{state.exportFolder || "Windows default"}</div>}
 +            </div>
 +          </div>
-+          {(row.id === "autoUpdates" || row.id === "rememberWindow" || row.id === "nativeModelInference") ? (
++          {(row.id === "autoUpdates" || row.id === "rememberWindow") ? (
 +            <Button variant="secondary" size="lg" disabled={!state} aria-pressed={state?.[row.id] ?? false}
 +              onClick={() => send(row.id, !state?.[row.id])}>{state?.[row.id] ? "On" : "Off"}</Button>
 +          ) : row.id === "exports" ? (
@@ -687,13 +685,12 @@ new file mode 100644
 +          )}
 +        </SettingRowLayout>
 +      ))}
-+      {benchmarkMatch && <VocalBenchmark enabled={state?.nativeModelInference ?? false}/>}
++      {benchmarkMatch && <VocalBenchmark/>}
 +    </section>
 +  );
 +};
 +
 +export { DesktopSettings, desktopMatches };
-
 diff --git a/src/stores/settings-catalog.ts b/src/stores/settings-catalog.ts
 --- a/src/stores/settings-catalog.ts
 +++ b/src/stores/settings-catalog.ts
@@ -1671,7 +1668,7 @@ index f7d99d7..399311a 100644
 diff --git a/src/audio/ort-runtime.ts b/src/audio/ort-runtime.ts
 --- a/src/audio/ort-runtime.ts
 +++ b/src/audio/ort-runtime.ts
-@@ -1,132 +1,150 @@
+@@ -1,132 +1,135 @@
 -import { watchGpuDeviceErrors } from "@/audio/gpu-device-errors";
 -import { recordKernel } from "@/audio/separation/gpu-profile";
 -
@@ -1804,18 +1801,16 @@ diff --git a/src/audio/ort-runtime.ts b/src/audio/ort-runtime.ts
 -
 -export { WEBGPU_POWER_PREFERENCE, createChainedWebGpuSession, createSession, loadOrt, releaseWebGpu };
 -export type { Backend, GpuDeviceLike, Ort, OrtSession, OrtTensor };
-+import { openNativeSession } from "@/audio/native-model-runtime";
 +import { watchGpuDeviceErrors } from "@/audio/gpu-device-errors";
 +import { recordKernel } from "@/audio/separation/gpu-profile";
 +
-+type Backend = "webgpu" | "wasm" | "native";
++type Backend = "webgpu" | "wasm";
 +
 +interface OrtTensor {
 +  data: Float32Array;
 +  dims: number[];
 +  /** Frees a tensor ORT left on the GPU (preferredOutputLocation "gpu-buffer"). */
 +  dispose?(): void;
-+  /** Native outputs are CPU tensors, not WebGPU buffer handles. */
 +}
 +
 +type ExecutionProvider = string | { name: "webgpu"; storageBufferCacheMode?: "bucket" | "simple" | "disabled" };
@@ -1837,9 +1832,6 @@ diff --git a/src/audio/ort-runtime.ts b/src/audio/ort-runtime.ts
 +  outputNames: string[];
 +  run(feeds: Record<string, OrtTensor>): Promise<Record<string, OrtTensor>>;
 +  release?(): Promise<void>;
-+  native?: boolean;
-+  nativeId?: string;
-+  nativeProvider?: string;
 +}
 +
 +interface Ort {
@@ -1877,16 +1869,6 @@ diff --git a/src/audio/ort-runtime.ts b/src/audio/ort-runtime.ts
 +}
 +
 +async function loadOrt(backend: Backend, profile: boolean): Promise<Ort> {
-+  if (backend === "native") {
-+    // The editor only constructs CPU tensor descriptors. No browser ONNX runtime or GPU device is loaded.
-+    const Tensor = class {
-+      constructor(readonly type: string, readonly data: Float32Array | BigInt64Array, readonly dims: number[]) {}
-+    } as unknown as Ort["Tensor"];
-+    return {
-+      Tensor, env: { wasm: {} },
-+      InferenceSession: { async create(bytes) { return openNativeSession(bytes); } },
-+    };
-+  }
 +  const cached = loaded[backend];
 +  if (cached) return cached;
 +  if (backend === "webgpu") watchGpuDeviceErrors();
@@ -1907,7 +1889,6 @@ diff --git a/src/audio/ort-runtime.ts b/src/audio/ort-runtime.ts
 +}
 +
 +async function createSession(runtime: Ort, modelBytes: ArrayBuffer, backend: Backend): Promise<OrtSession> {
-+  if (backend === "native") return openNativeSession(modelBytes);
 +  if (backend === "webgpu") webGpuSessionTried = true;
 +  // WebGPU alone: with "wasm" listed too, ORT quietly opens the model on the CPU when WebGPU fails to start, and the
 +  // caller couldn't say why. Operators WebGPU lacks still run on the CPU either way.
@@ -1926,7 +1907,7 @@ diff --git a/src/audio/ort-runtime.ts b/src/audio/ort-runtime.ts
 +): Promise<OrtSession> {
 +  webGpuSessionTried = true;
 +  return runtime.InferenceSession.create(modelBytes, {
-+    executionProviders: [{ name: "webgpu", storageBufferCacheMode: "bucket" }],
++    executionProviders: [{ name: "webgpu", storageBufferCacheMode: import.meta.env.VITE_COMPOSER_DESKTOP === "1" ? "simple" : "bucket" }],
 +    graphOptimizationLevel: "all",
 +    preferredOutputLocation: keepOutputOnGpu ? "gpu-buffer" : "cpu",
 +  });
@@ -1936,231 +1917,29 @@ diff --git a/src/audio/ort-runtime.ts b/src/audio/ort-runtime.ts
 +// (crbug.com/574515421). Releasing a model and ending a worker both wait on it, so before a worker ends, the GPU
 +// finishes its work, the sessions are released one at a time, and the device is destroyed: nothing is left to reply.
 +async function releaseWebGpu(runtime: Ort | null, sessions: readonly (OrtSession | null)[]): Promise<void> {
++  let device: GpuDeviceLike | null = null;
 +  try {
-+    const device = webGpuSessionTried && runtime?.env.webgpu?.device ? await runtime.env.webgpu.device : null;
++    device = webGpuSessionTried && runtime?.env.webgpu?.device ? await runtime.env.webgpu.device : null;
 +    await device?.queue.onSubmittedWorkDone();
-+    for (const session of sessions) {
-+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- releasing them together floods the GPU
-+      await session?.release?.();
-+    }
-+    if (!device) return;
-+    await device.queue.onSubmittedWorkDone();
-+    device.destroy();
-+    await device.lost;
-+  } catch (err) {
-+    console.warn(LOG_PREFIX, "couldn't release WebGPU cleanly before the worker ends", err);
++  } catch (err) { console.warn(LOG_PREFIX, "GPU already unavailable during cleanup", err); }
++  for (const session of sessions) {
++    try { await session?.release?.(); }
++    catch (err) { console.warn(LOG_PREFIX, "model release failed", err); }
++  }
++  if (device) {
++    try { await device.queue.onSubmittedWorkDone(); }
++    catch { /* Device loss does not prevent destruction. */ }
++    try { device.destroy(); await device.lost; }
++    catch (err) { console.warn(LOG_PREFIX, "GPU cleanup failed", err); }
 +  }
 +}
 +
 +export { WEBGPU_POWER_PREFERENCE, createChainedWebGpuSession, createSession, loadOrt, releaseWebGpu };
 +export type { Backend, GpuDeviceLike, Ort, OrtSession, OrtTensor };
-
-diff --git a/src/audio/pitch/pitch-worker.ts b/src/audio/pitch/pitch-worker.ts
---- a/src/audio/pitch/pitch-worker.ts
-+++ b/src/audio/pitch/pitch-worker.ts
-@@ -1,99 +1,98 @@
--/// <reference lib="webworker" />
--import { loadOrt } from "@/audio/ort-runtime";
--import { inferPitchWindow, pitchRange } from "@/audio/pitch/swift-f0-inference";
--import { nextChunk } from "@/domain/spectrum/chunk-order";
--import {
--  STREAM_WINDOW_FRAMES,
--  frameLoudnessDb,
--  inferenceWindows,
--  silenceMask,
--  swiftF0FrameCount,
--} from "@/domain/pitch/swift-f0-frames";
--
--declare const self: DedicatedWorkerGlobalScope;
--
--// -- Types --------------------------------------------------------------------
--
--type PitchWorkerRequest =
--  | { type: "start"; audio16k: Float32Array; focusWindow: number }
--  | { type: "focus"; window: number };
--
--type PitchWorkerResult =
--  | { type: "frames"; frameCount: number; loudnessDb: Int16Array }
--  | { type: "window"; outputFrom: number; frequencyHz: Float32Array; confidencePercent: Uint8Array }
--  | { type: "done" }
--  | { type: "error"; message: string };
--
--// -- Constants ----------------------------------------------------------------
--
--const MODEL_URL = "/models/swift-f0/model.onnx";
--
--// -- State --------------------------------------------------------------------
--
--let focus = 0;
--
--// -- Detection ----------------------------------------------------------------
--
--function post(result: PitchWorkerResult, transfer: Transferable[] = []): void {
--  self.postMessage(result, transfer);
--}
--
--function yieldToMessages(): Promise<void> {
--  return new Promise((resolve) => setTimeout(resolve, 0));
--}
--
--async function readModel(): Promise<ArrayBuffer> {
--  const response = await fetch(MODEL_URL);
--  if (!response.ok) throw new Error(`Could not load the pitch model (${response.status}).`);
--  return response.arrayBuffer();
--}
--
--// Windows run nearest the viewport first, with a yield between them so focus updates reorder the rest.
--async function detectPitch(audio16k: Float32Array): Promise<void> {
--  const frameCount = swiftF0FrameCount(audio16k.length);
--  const silent = silenceMask(audio16k, frameCount);
--  post({ type: "frames", frameCount, loudnessDb: frameLoudnessDb(audio16k, frameCount) });
--  // The model is too small to gain from WebGPU, so it always runs on WASM.
--  const ort = await loadOrt("wasm", false);
--  const session = await ort.InferenceSession.create(await readModel(), {
--    executionProviders: ["wasm"],
--    graphOptimizationLevel: "all",
--  });
--  const range = pitchRange(ort);
--  const windows = inferenceWindows(audio16k.length, STREAM_WINDOW_FRAMES);
--  const pending = new Set(windows.keys());
--  try {
--    for (let index = nextChunk(pending, focus); index !== null; index = nextChunk(pending, focus)) {
--      pending.delete(index);
--      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- one session runs one window at a time
--      const pitch = await inferPitchWindow(ort, session, range, audio16k, windows[index]);
--      const confidencePercent = Uint8Array.from(pitch.confidence, (value, offset) =>
--        silent[pitch.outputFrom + offset] ? 0 : Math.round(value * 100),
--      );
--      post({ type: "window", outputFrom: pitch.outputFrom, frequencyHz: pitch.frequencyHz, confidencePercent }, [
--        pitch.frequencyHz.buffer,
--        confidencePercent.buffer,
--      ]);
--      await yieldToMessages();
--    }
--  } finally {
--    await session.release?.();
--  }
--  post({ type: "done" });
--}
--
--self.addEventListener("message", (event: MessageEvent<PitchWorkerRequest>) => {
--  const request = event.data;
--  if (request.type === "focus") {
--    focus = request.window;
--    return;
--  }
--  focus = request.focusWindow;
--  detectPitch(request.audio16k).catch((error: unknown) =>
--    post({ type: "error", message: error instanceof Error ? error.message : String(error) }),
--  );
--});
--
--// -- Exports ------------------------------------------------------------------
--
--export type { PitchWorkerRequest, PitchWorkerResult };
-+/// <reference lib="webworker" />
-+import { nativeModelsEnabled } from "@/audio/native-model-runtime";
-+import { createSession, loadOrt } from "@/audio/ort-runtime";
-+import { inferPitchWindow, pitchRange } from "@/audio/pitch/swift-f0-inference";
-+import { nextChunk } from "@/domain/spectrum/chunk-order";
-+import {
-+  STREAM_WINDOW_FRAMES,
-+  frameLoudnessDb,
-+  inferenceWindows,
-+  silenceMask,
-+  swiftF0FrameCount,
-+} from "@/domain/pitch/swift-f0-frames";
-+
-+declare const self: DedicatedWorkerGlobalScope;
-+
-+// -- Types --------------------------------------------------------------------
-+
-+type PitchWorkerRequest =
-+  | { type: "start"; audio16k: Float32Array; focusWindow: number }
-+  | { type: "focus"; window: number };
-+
-+type PitchWorkerResult =
-+  | { type: "frames"; frameCount: number; loudnessDb: Int16Array }
-+  | { type: "window"; outputFrom: number; frequencyHz: Float32Array; confidencePercent: Uint8Array }
-+  | { type: "done" }
-+  | { type: "error"; message: string };
-+
-+// -- Constants ----------------------------------------------------------------
-+
-+const MODEL_URL = "/models/swift-f0/model.onnx";
-+
-+// -- State --------------------------------------------------------------------
-+
-+let focus = 0;
-+
-+// -- Detection ----------------------------------------------------------------
-+
-+function post(result: PitchWorkerResult, transfer: Transferable[] = []): void {
-+  self.postMessage(result, transfer);
-+}
-+
-+function yieldToMessages(): Promise<void> {
-+  return new Promise((resolve) => setTimeout(resolve, 0));
-+}
-+
-+async function readModel(): Promise<ArrayBuffer> {
-+  const response = await fetch(MODEL_URL);
-+  if (!response.ok) throw new Error(`Could not load the pitch model (${response.status}).`);
-+  return response.arrayBuffer();
-+}
-+
-+// Windows run nearest the viewport first, with a yield between them so focus updates reorder the rest.
-+async function detectPitch(audio16k: Float32Array): Promise<void> {
-+  const frameCount = swiftF0FrameCount(audio16k.length);
-+  const silent = silenceMask(audio16k, frameCount);
-+  post({ type: "frames", frameCount, loudnessDb: frameLoudnessDb(audio16k, frameCount) });
-+  // The small model normally uses WASM; the desktop beta can try native acceleration.
-+  const backend = await nativeModelsEnabled() ? "native" : "wasm";
-+  const ort = await loadOrt(backend, false);
-+  const session = await createSession(ort, await readModel(), backend);
-+  const range = pitchRange(ort);
-+  const windows = inferenceWindows(audio16k.length, STREAM_WINDOW_FRAMES);
-+  const pending = new Set(windows.keys());
-+  try {
-+    for (let index = nextChunk(pending, focus); index !== null; index = nextChunk(pending, focus)) {
-+      pending.delete(index);
-+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- one session runs one window at a time
-+      const pitch = await inferPitchWindow(ort, session, range, audio16k, windows[index]);
-+      const confidencePercent = Uint8Array.from(pitch.confidence, (value, offset) =>
-+        silent[pitch.outputFrom + offset] ? 0 : Math.round(value * 100),
-+      );
-+      post({ type: "window", outputFrom: pitch.outputFrom, frequencyHz: pitch.frequencyHz, confidencePercent }, [
-+        pitch.frequencyHz.buffer,
-+        confidencePercent.buffer,
-+      ]);
-+      await yieldToMessages();
-+    }
-+  } finally {
-+    await session.release?.();
-+  }
-+  post({ type: "done" });
-+}
-+
-+self.addEventListener("message", (event: MessageEvent<PitchWorkerRequest>) => {
-+  const request = event.data;
-+  if (request.type === "focus") {
-+    focus = request.window;
-+    return;
-+  }
-+  focus = request.focusWindow;
-+  detectPitch(request.audio16k).catch((error: unknown) =>
-+    post({ type: "error", message: error instanceof Error ? error.message : String(error) }),
-+  );
-+});
-+
-+// -- Exports ------------------------------------------------------------------
-+
-+export type { PitchWorkerRequest, PitchWorkerResult };
-
 diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separation/roformer/session-chain.ts
 --- a/src/audio/separation/roformer/session-chain.ts
 +++ b/src/audio/separation/roformer/session-chain.ts
-@@ -1,109 +1,164 @@
+@@ -1,109 +1,114 @@
 -import {
 -  type GpuDeviceLike,
 -  type Ort,
@@ -2270,7 +2049,6 @@ diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separati
 -
 -export { loadSessionChain, runSessionChain };
 -export type { SessionChain };
-+import { openNativeSession, runNativeChain } from "@/audio/native-model-runtime";
 +import {
 +  type GpuDeviceLike,
 +  type Ort,
@@ -2285,11 +2063,7 @@ diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separati
 +
 +interface SessionChain {
 +  sessions: OrtSession[];
-+  device?: GpuDeviceLike;
-+  native: boolean;
-+  nativeCpu?: boolean;
-+  strictGpu?: boolean;
-+  parts?: readonly CachedModel[];
++  device: GpuDeviceLike;
 +}
 +
 +interface LoadOptions {
@@ -2318,31 +2092,7 @@ diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separati
 +  runtime: Ort,
 +  parts: readonly CachedModel[],
 +  options: LoadOptions,
-+  native = false,
-+  cpuOnly = false,
-+  strictGpu = false,
 +): Promise<SessionChain> {
-+  if (native) {
-+    const sessions: OrtSession[] = [];
-+    const total = parts.reduce((sum, part) => sum + part.approxBytes, 0);
-+    let done = 0;
-+    try {
-+      for (const part of parts) {
-+        options.signal.throwIfAborted();
-+        const bytes = await readPart(part, options, loaded => options.onProgress(done + loaded, total));
-+        const session = await openNativeSession(bytes, { retryCpu: false, roformer: true, cpuOnly });
-+        sessions.push(session);
-+        if (strictGpu && session.nativeProvider !== "DirectML") throw new Error("Native DirectML was unavailable; CPU fallback is excluded from the GPU benchmark.");
-+        options.signal.throwIfAborted();
-+        done += part.approxBytes;
-+      }
-+      return { sessions, native: true, nativeCpu: cpuOnly, parts, strictGpu };
-+    } catch (error) {
-+      await releaseSessionChain(sessions);
-+      options.signal.throwIfAborted();
-+      throw error;
-+    }
-+  }
 +  const total = parts.reduce((sum, part) => sum + part.approxBytes, 0);
 +  const sessions: OrtSession[] = [];
 +  let done = 0;
@@ -2353,11 +2103,14 @@ diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separati
 +      const bytes = await readPart(part, options, (loaded) => options.onProgress(done + loaded, total));
 +      options.signal.throwIfAborted();
 +      sessions.push(await createChainedWebGpuSession(runtime, bytes, index < parts.length - 1));
++      const device = await runtime.env.webgpu?.device;
++      await device?.queue.onSubmittedWorkDone();
++      options.signal.throwIfAborted();
 +      done += part.approxBytes;
 +    }
 +    const device = await runtime.env.webgpu?.device;
 +    if (!device) throw new Error("ORT didn't expose its WebGPU device.");
-+    return { sessions, device, native: false };
++    return { sessions, device };
 +  } catch (err) {
 +    await releaseSessionChain(sessions);
 +    throw err;
@@ -2365,7 +2118,10 @@ diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separati
 +}
 +
 +async function releaseSessionChain(sessions: readonly OrtSession[]): Promise<void> {
-+  await Promise.all(sessions.map((session) => session.release?.()));
++  for (const session of sessions) {
++    try { await session.release?.(); }
++    catch (error) { console.warn("[roformer] partial session release failed", error); }
++  }
 +}
 +
 +// -- Running ------------------------------------------------------------------
@@ -2380,65 +2136,37 @@ diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separati
 +  isCancelled: () => boolean,
 +): Promise<Float32Array | null> {
 +  let input: OrtTensor = new runtime.Tensor("float32", features, [1, RF_FRAMES, features.length / RF_FRAMES]);
-+  if (chain.native) {
-+    if (isCancelled()) return null;
-+    try {
-+      const result = await runNativeChain(chain.sessions, input);
-+      return isCancelled() ? null : result;
-+    } catch (error) {
-+      if (chain.strictGpu || (error as { code?: string }).code !== "device-lost" || chain.nativeCpu || !chain.parts) throw error;
-+      // Preserve the prepared chunk. Do not transfer or decode the song again.
-+      await releaseSessionChain(chain.sessions);
-+      chain.sessions = [];
++  try {
++    for (const [index, session] of chain.sessions.entries()) {
 +      if (isCancelled()) return null;
-+      console.warn("[roformer] DirectML device lost; retrying the same high-quality model on native CPU", error);
-+      const controller = new AbortController();
-+      const watch = setInterval(() => { if (isCancelled()) controller.abort(); }, 250);
++      const outputs = await session.run({ [session.inputNames[0]]: input });
++      const next = outputs[session.outputNames[0]];
 +      try {
-+        const replacement = await loadSessionChain(runtime, chain.parts, {
-+          signal: controller.signal, onProgress: () => {},
-+        }, true, true);
-+        chain.sessions = replacement.sessions;
-+        chain.nativeCpu = true;
-+        if (isCancelled()) return null;
-+        const result = await runNativeChain(chain.sessions, input);
-+        return isCancelled() ? null : result;
-+      } finally { clearInterval(watch); }
-+    }
-+  }
-+  for (const [index, session] of chain.sessions.entries()) {
-+    let outputs: Record<string, OrtTensor>;
-+    try {
-+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- each graph feeds the next
-+      outputs = await session.run({ [session.inputNames[0]]: input });
-+    } finally {
-+      if (index > 0) input.dispose?.();
-+    }
-+    input = outputs[session.outputNames[0]];
-+    try {
-+      // react-doctor-disable-next-line react-doctor/async-await-in-loop -- see above
-+      await chain.device?.queue.onSubmittedWorkDone();
-+    } catch (err) {
++        // Do not recycle an input buffer while its GPU commands are still in flight.
++        await chain.device.queue.onSubmittedWorkDone();
++        if (!next) throw new Error("RoFormer graph " + (index + 1) + " returned no tensor.");
++      } catch (error) {
++        for (const tensor of Object.values(outputs)) tensor.dispose?.();
++        throw error;
++      }
 +      input.dispose?.();
-+      throw err;
++      for (const tensor of Object.values(outputs)) if (tensor !== next) tensor.dispose?.();
++      input = next;
 +    }
-+    if (index < chain.sessions.length - 1 && isCancelled()) {
-+      input.dispose?.();
-+      return null;
-+    }
++    return isCancelled() ? null : input.data.slice();
++  } finally {
++    input.dispose?.();
 +  }
-+  return input.data;
 +}
 +
 +// -- Exports ------------------------------------------------------------------
 +
-+export { loadSessionChain, runSessionChain, releaseSessionChain };
++export { loadSessionChain, runSessionChain };
 +export type { SessionChain };
-
 diff --git a/src/audio/separation/roformer/worker.ts b/src/audio/separation/roformer/worker.ts
 --- a/src/audio/separation/roformer/worker.ts
 +++ b/src/audio/separation/roformer/worker.ts
-@@ -1,229 +1,233 @@
+@@ -1,229 +1,230 @@
 -/// <reference lib="webworker" />
 -import { type ShutdownReply, type ShutdownRequest, answerShutdown } from "@/audio/end-worker";
 -import { type Ort, loadOrt } from "@/audio/ort-runtime";
@@ -2670,7 +2398,6 @@ diff --git a/src/audio/separation/roformer/worker.ts b/src/audio/separation/rofo
 -export type { InboundMessage, OutboundMessage };
 +/// <reference lib="webworker" />
 +import { type ShutdownReply, type ShutdownRequest, answerShutdown } from "@/audio/end-worker";
-+import { nativeModelsEnabled } from "@/audio/native-model-runtime";
 +import { type Ort, loadOrt } from "@/audio/ort-runtime";
 +import { getModelBaseUrl } from "@/audio/separation/model-registry";
 +import { demixPlan } from "@/audio/separation/roformer/demix";
@@ -2685,7 +2412,7 @@ diff --git a/src/audio/separation/roformer/worker.ts b/src/audio/separation/rofo
 +// -- Types --------------------------------------------------------------------
 +
 +type InboundMessage =
-+  | { type: "init"; seq: number; backend?: "native" | "webgpu" }
++  | { type: "init"; seq: number }
 +  | { type: "process"; seq: number; channels: Float32Array[]; totalFrames: number; blend?: "smooth" | "original" }
 +  | ShutdownRequest
 +  | { type: "cancel" };
@@ -2718,8 +2445,8 @@ diff --git a/src/audio/separation/roformer/worker.ts b/src/audio/separation/rofo
 +// -- Constants ----------------------------------------------------------------
 +
 +// Chunks prepared ahead of the GPU, and chunks handed to the mixer but not yet mixed. Each holds about 38 MB.
-+const PREPARE_AHEAD = 2;
-+const MIX_BACKLOG = 2;
++const PREPARE_AHEAD = import.meta.env.VITE_COMPOSER_DESKTOP === "1" ? 1 : 2;
++const MIX_BACKLOG = import.meta.env.VITE_COMPOSER_DESKTOP === "1" ? 1 : 2;
 +
 +// -- State --------------------------------------------------------------------
 +
@@ -2741,7 +2468,7 @@ diff --git a/src/audio/separation/roformer/worker.ts b/src/audio/separation/rofo
 +// -- Requests -----------------------------------------------------------------
 +
 +// The sessions stay loaded between songs: building them again in the same tab would briefly hold two copies.
-+async function init(seq: number, isCancelled: () => boolean, backend?: "native" | "webgpu"): Promise<void> {
++async function init(seq: number, isCancelled: () => boolean): Promise<void> {
 +  if (deviceLost) throw new Error(`The GPU stopped responding (${deviceLost}).`);
 +  if (chain) {
 +    post({ type: "done", seq });
@@ -2749,16 +2476,14 @@ diff --git a/src/audio/separation/roformer/worker.ts b/src/audio/separation/rofo
 +  }
 +  const baseUrl = getModelBaseUrl();
 +  if (!baseUrl) throw Object.assign(new Error("VITE_VOCAL_MODEL_BASE_URL is not configured."), { code: "no-base-url" });
-+  const native = backend ? backend === "native" : await nativeModelsEnabled();
-+  if (backend === "native" && !(await nativeModelsEnabled())) throw new Error("Enable native model acceleration and restart Composer first.");
-+  runtime ??= await loadOrt(native ? "native" : "webgpu", false);
++  runtime ??= await loadOrt("webgpu", false);
 +  const controller = new AbortController();
 +  const watch = setInterval(() => isCancelled() && controller.abort(), 250);
 +  try {
 +    chain = await loadSessionChain(runtime, roformerParts(baseUrl), {
 +      signal: controller.signal,
 +      onProgress: (loaded, total) => post({ type: "progress", seq, loaded, total }),
-+    }, native, false, backend === "native");
++    });
 +  } finally {
 +    clearInterval(watch);
 +  }
@@ -2864,7 +2589,7 @@ diff --git a/src/audio/separation/roformer/worker.ts b/src/audio/separation/rofo
 +async function handle(request: Request, isCancelled: () => boolean): Promise<void> {
 +  const { seq } = request;
 +  try {
-+    if (request.type === "init") await init(seq, isCancelled, request.backend);
++    if (request.type === "init") await init(seq, isCancelled);
 +    else {
 +      const vocals = await separate(seq, request.channels, request.totalFrames, isCancelled, request.blend);
 +      if (!vocals) post({ type: "cancelled", seq });
@@ -2901,504 +2626,6 @@ diff --git a/src/audio/separation/roformer/worker.ts b/src/audio/separation/rofo
 +});
 +
 +export type { InboundMessage, OutboundMessage };
-
-diff --git a/src/audio/open-model-session.ts b/src/audio/open-model-session.ts
---- a/src/audio/open-model-session.ts
-+++ b/src/audio/open-model-session.ts
-@@ -1,54 +1,60 @@
--import { gpuFailureReason } from "@/audio/gpu-device-errors";
--import { type Backend, type Ort, type OrtSession, createSession, loadOrt } from "@/audio/ort-runtime";
--import type { BackendChoice } from "@/audio/separation/backend-selection";
--import { describeError } from "@/audio/separation/worker-log";
--
--// -- Types --------------------------------------------------------------------
--
--interface OpenedModel {
--  runtime: Ort;
--  session: OrtSession;
--  backend: Backend;
--}
--
--interface OpenOptions {
--  profile?: boolean;
--  /** Hears why a model that would run on the GPU is opening on the CPU instead. */
--  onCpuFallback: (reason: string) => void;
--  /** The model to open on the CPU when it isn't the GPU's build; null ends the open, after saying why. */
--  cpuModel?: () => Promise<ArrayBuffer | null>;
--}
--
--// -- Functions ----------------------------------------------------------------
--
--/** Opens the model on the backend `choice` picked, moving to the CPU when WebGPU can't load it. */
--async function openModelSession(
--  choice: BackendChoice,
--  modelBytes: ArrayBuffer,
--  options: OpenOptions,
--): Promise<OpenedModel | null> {
--  const profile = options.profile ?? false;
--  let runtime: Ort | null = null;
--  if (choice.backend === "webgpu") {
--    try {
--      runtime = await loadOrt("webgpu", profile);
--      return { runtime, session: await createSession(runtime, modelBytes, "webgpu"), backend: "webgpu" };
--    } catch (err) {
--      const reason = runtime
--        ? gpuFailureReason("WebGPU couldn't load the model", err)
--        : `the WebGPU runtime failed to load (${describeError(err)})`;
--      options.onCpuFallback(reason);
--    }
--  } else if (!choice.requested) {
--    options.onCpuFallback(choice.reason);
--  }
--  const cpuBytes = options.cpuModel ? await options.cpuModel() : modelBytes;
--  if (!cpuBytes) return null;
--  // The WebGPU build of ORT also runs on the CPU, so a runtime that loaded is reused rather than loading a second.
--  runtime ??= await loadOrt("wasm", profile);
--  return { runtime, session: await createSession(runtime, cpuBytes, "wasm"), backend: "wasm" };
--}
--
--// -- Exports ------------------------------------------------------------------
--
--export { openModelSession };
-+import { openNativeSession } from "@/audio/native-model-runtime";
-+import { gpuFailureReason } from "@/audio/gpu-device-errors";
-+import { type Backend, type Ort, type OrtSession, createSession, loadOrt } from "@/audio/ort-runtime";
-+import type { BackendChoice } from "@/audio/separation/backend-selection";
-+import { describeError } from "@/audio/separation/worker-log";
-+
-+// -- Types --------------------------------------------------------------------
-+
-+interface OpenedModel {
-+  runtime: Ort;
-+  session: OrtSession;
-+  backend: Backend;
-+}
-+
-+interface OpenOptions {
-+  profile?: boolean;
-+  /** Hears why a model that would run on the GPU is opening on the CPU instead. */
-+  onCpuFallback: (reason: string) => void;
-+  /** The model to open on the CPU when it isn't the GPU's build; null ends the open, after saying why. */
-+  cpuModel?: () => Promise<ArrayBuffer | null>;
-+}
-+
-+// -- Functions ----------------------------------------------------------------
-+
-+/** Opens the model on the backend `choice` picked, moving to the CPU when WebGPU can't load it. */
-+async function openModelSession(
-+  choice: BackendChoice,
-+  modelBytes: ArrayBuffer,
-+  options: OpenOptions,
-+): Promise<OpenedModel | null> {
-+  const profile = options.profile ?? false;
-+  if (choice.backend === "native") {
-+    const runtime = await loadOrt("native", false);
-+    const session = await openNativeSession(modelBytes, { cpuOnly: choice.cpuOnly });
-+    return { runtime, session, backend: "native" };
-+  }
-+  let runtime: Ort | null = null;
-+  if (choice.backend === "webgpu") {
-+    try {
-+      runtime = await loadOrt("webgpu", profile);
-+      return { runtime, session: await createSession(runtime, modelBytes, "webgpu"), backend: "webgpu" };
-+    } catch (err) {
-+      const reason = runtime
-+        ? gpuFailureReason("WebGPU couldn't load the model", err)
-+        : `the WebGPU runtime failed to load (${describeError(err)})`;
-+      options.onCpuFallback(reason);
-+    }
-+  } else if (!choice.requested) {
-+    options.onCpuFallback(choice.reason);
-+  }
-+  const cpuBytes = options.cpuModel ? await options.cpuModel() : modelBytes;
-+  if (!cpuBytes) return null;
-+  // The WebGPU build of ORT also runs on the CPU, so a runtime that loaded is reused rather than loading a second.
-+  runtime ??= await loadOrt("wasm", profile);
-+  return { runtime, session: await createSession(runtime, cpuBytes, "wasm"), backend: "wasm" };
-+}
-+
-+// -- Exports ------------------------------------------------------------------
-+
-+export { openModelSession };
-
-diff --git a/src/audio/separation/roformer/availability.ts b/src/audio/separation/roformer/availability.ts
---- a/src/audio/separation/roformer/availability.ts
-+++ b/src/audio/separation/roformer/availability.ts
-@@ -1,39 +1,42 @@
--import { type BackendChoice, chooseBackend } from "@/audio/separation/backend-selection";
--
--// -- Types --------------------------------------------------------------------
--
--type RoformerSupport = { supported: true } | { supported: false; reason: string };
--
--// -- Constants ----------------------------------------------------------------
--
--const LOG_PREFIX = "[roformer]";
--
--// -- State --------------------------------------------------------------------
--
--let supportPromise: Promise<RoformerSupport> | null = null;
--
--// -- Functions ----------------------------------------------------------------
--
--// Only an fp16 build fits in browser GPU memory, and WASM would take hours, so the model needs WebGPU with shader-f16.
--function roformerSupport(choice: BackendChoice): RoformerSupport {
--  if (choice.backend !== "webgpu")
--    return { supported: false, reason: "Needs WebGPU, which this browser can't use here." };
--  if (!choice.hasShaderF16) return { supported: false, reason: "Needs a GPU with WebGPU shader-f16." };
--  return { supported: true };
--}
--
--/** Whether this browser and GPU can run the model, probed once per page load. */
--function probeRoformerSupport(): Promise<RoformerSupport> {
--  supportPromise ??= chooseBackend(false)
--    .then(roformerSupport)
--    .catch((err: unknown) => {
--      console.warn(LOG_PREFIX, "could not probe WebGPU", err);
--      return { supported: false, reason: "Couldn't check this GPU for WebGPU support." } as const;
--    });
--  return supportPromise;
--}
--
--// -- Exports ------------------------------------------------------------------
--
--export { probeRoformerSupport };
--export type { RoformerSupport };
-+import { nativeModelsEnabled } from "@/audio/native-model-runtime";
-+import { type BackendChoice, chooseBackend } from "@/audio/separation/backend-selection";
-+
-+// -- Types --------------------------------------------------------------------
-+
-+type RoformerSupport = { supported: true } | { supported: false; reason: string };
-+
-+// -- Constants ----------------------------------------------------------------
-+
-+const LOG_PREFIX = "[roformer]";
-+
-+// -- State --------------------------------------------------------------------
-+
-+let supportPromise: Promise<RoformerSupport> | null = null;
-+
-+// -- Functions ----------------------------------------------------------------
-+
-+// Only an fp16 build fits in browser GPU memory, and WASM would take hours, so the model needs WebGPU with shader-f16.
-+function roformerSupport(choice: BackendChoice): RoformerSupport {
-+  if (choice.backend === "native") return { supported: true };
-+  if (choice.backend !== "webgpu")
-+    return { supported: false, reason: "Needs WebGPU, which this browser can't use here." };
-+  if (!choice.hasShaderF16) return { supported: false, reason: "Needs a GPU with WebGPU shader-f16." };
-+  return { supported: true };
-+}
-+
-+/** Whether this browser and GPU can run the model, probed once per page load. */
-+async function probeRoformerSupport(): Promise<RoformerSupport> {
-+  if (await nativeModelsEnabled()) return { supported: true };
-+  supportPromise ??= chooseBackend(false)
-+    .then(roformerSupport)
-+    .catch((err: unknown) => {
-+      console.warn(LOG_PREFIX, "could not probe WebGPU", err);
-+      return { supported: false, reason: "Couldn't check this GPU for WebGPU support." } as const;
-+    });
-+  return supportPromise;
-+}
-+
-+// -- Exports ------------------------------------------------------------------
-+
-+export { probeRoformerSupport };
-+export type { RoformerSupport };
-
-diff --git a/src/audio/native-model-runtime.ts b/src/audio/native-model-runtime.ts
-new file mode 100644
---- /dev/null
-+++ b/src/audio/native-model-runtime.ts
-@@ -0,0 +1,122 @@
-+import type { OrtSession, OrtTensor } from "@/audio/ort-runtime";
-+
-+const ROOT = "/__desktop/native-models";
-+const headers = { "X-Composer-Native": "1", "Content-Type": "application/octet-stream" };
-+const MAX_HEADER = 65536;
-+type TensorMeta = { name: string; dims: number[]; type: "float32" | "int64"; bytes: number };
-+type SessionMeta = { id: string; inputNames: string[]; outputNames: string[]; provider: string };
-+
-+async function request(path: string, method: string, body?: Blob | ArrayBuffer, timeout = 120000) {
-+  const response = await fetch(ROOT + path, { method, headers, body, cache: "no-store", signal: AbortSignal.timeout(timeout) });
-+  if (!response.ok) {
-+    let detail = "";
-+    let code = "native-error";
-+    try {
-+      const error = await response.json() as { stage?: string; message?: string; code?: string };
-+      if (error.code) code = error.code;
-+      if (error.stage && error.message) detail = " — " + error.stage + ": " + error.message;
-+    } catch { /* Status-only responses are valid for disabled or rejected requests. */ }
-+    throw Object.assign(new Error("Native model engine returned " + response.status + detail), { code });
-+  }
-+  return response;
-+}
-+
-+export async function nativeModelsEnabled(): Promise<boolean> {
-+  if (import.meta.env.VITE_COMPOSER_DESKTOP !== "1" || typeof globalThis.location === "undefined") return false;
-+  const response = await fetch(ROOT + "/enabled", { headers, cache: "no-store", signal: AbortSignal.timeout(5000) });
-+  if (response.status === 404) return false;
-+  if (!response.ok) throw new Error("Native engine settings unavailable (" + response.status + ")");
-+  return true;
-+}
-+
-+function packet(feeds: Record<string, OrtTensor>): Blob {
-+  const descriptors: TensorMeta[] = [];
-+  const buffers: ArrayBuffer[] = [];
-+  for (const [name, tensor] of Object.entries(feeds)) {
-+    const data = tensor.data as unknown;
-+    if (!(data instanceof Float32Array) && !(data instanceof BigInt64Array)) throw new Error("Unsupported native input");
-+    const bytes = new Uint8Array(data.byteLength);
-+    bytes.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
-+    buffers.push(bytes.buffer);
-+    descriptors.push({ name, dims: Array.from(tensor.dims), type: data instanceof BigInt64Array ? "int64" : "float32", bytes: bytes.length });
-+  }
-+  const meta = new TextEncoder().encode(JSON.stringify(descriptors));
-+  if (meta.length > MAX_HEADER) throw new Error("Native tensor header too large");
-+  const prefix = new ArrayBuffer(4);
-+  new DataView(prefix).setUint32(0, meta.length, true);
-+  return new Blob([prefix, meta, ...buffers]);
-+}
-+
-+function unpack(body: ArrayBuffer): Record<string, OrtTensor> {
-+  if (body.byteLength < 4) throw new Error("Missing native output");
-+  const n = new DataView(body).getUint32(0, true);
-+  if (n > MAX_HEADER || n > body.byteLength - 4) throw new Error("Invalid native output header");
-+  const meta = JSON.parse(new TextDecoder().decode(new Uint8Array(body, 4, n))) as TensorMeta[];
-+  let offset = 4 + n;
-+  const out: Record<string, OrtTensor> = {};
-+  for (const t of meta) {
-+    if (t.type !== "float32" || !Number.isSafeInteger(t.bytes) || t.bytes < 0 || t.bytes % 4 || offset + t.bytes > body.byteLength)
-+      throw new Error("Unsupported native output");
-+    const data = new Float32Array(body.slice(offset, offset + t.bytes));
-+    if (data.some(value => !Number.isFinite(value)) || t.dims.reduce((a,b) => a*b,1) !== data.length) throw new Error("Invalid native tensor");
-+    out[t.name] = { data, dims: t.dims };
-+    offset += t.bytes;
-+  }
-+  if (offset !== body.byteLength) throw new Error("Unexpected native output size");
-+  return out;
-+}
-+
-+type OpenOptions = { cpuOnly?: boolean; retryCpu?: boolean; roformer?: boolean };
-+
-+export async function openNativeSession(bytes: ArrayBuffer | Uint8Array, options: OpenOptions = {}): Promise<OrtSession> {
-+  const body = bytes instanceof ArrayBuffer ? bytes : new Blob([new Uint8Array(bytes)]);
-+  const open = async (cpu: boolean): Promise<SessionMeta> => {
-+    const query = new URLSearchParams();
-+    if (cpu) query.set("cpu", "1");
-+    if (options.roformer) query.set("roformer", "1");
-+    const meta = await (await request("/open?" + query, "POST", body, 180000)).json() as SessionMeta;
-+    if (!/^[a-f0-9]{32}$/.test(meta.id)) throw new Error("Invalid native session");
-+    console.info("[native-models] Opened " + meta.provider + " session");
-+    return meta;
-+  };
-+  let meta = await open(options.cpuOnly === true);
-+  let released = false;
-+  let nativeOpen = true;
-+  const close = async () => {
-+    if (!nativeOpen) return;
-+    nativeOpen = false;
-+    try { await request("/close/" + meta.id, "POST", undefined, 5000); } catch {}
-+  };
-+  const session: OrtSession = {
-+    native: true,
-+    get nativeId() { return meta.id; },
-+    get nativeProvider() { return meta.provider; },
-+    get inputNames() { return meta.inputNames; },
-+    get outputNames() { return meta.outputNames; },
-+    async run(feeds) {
-+      if (released) throw new Error("Model session released");
-+      const run = async () => unpack(await (await request("/run/" + meta.id, "POST", packet(feeds))).arrayBuffer());
-+      try { return await run(); }
-+      catch (error) {
-+        await close();
-+        if (meta.provider === "CPU" || options.retryCpu === false || released) throw error;
-+        console.warn("[native-models] DirectML failed; retrying on native CPU", error);
-+        meta = await open(true);
-+        nativeOpen = true;
-+        return run();
-+      }
-+    },
-+    async release() { released = true; await close(); },
-+  };
-+  return session;
-+}
-+
-+export async function runNativeChain(sessions: readonly OrtSession[], input: OrtTensor): Promise<Float32Array> {
-+  const ids = sessions.map(session => session.nativeId);
-+  if (!ids.length || ids.some(id => !id)) throw new Error("Missing native graph session");
-+  const result = unpack(await (await request("/chain?ids=" + ids.join(","), "POST",
-+    packet({ [sessions[0].inputNames[0]]: input }), 600000)).arrayBuffer());
-+  const output = result[sessions[sessions.length - 1].outputNames[0]];
-+  if (!output) throw new Error("Native RoFormer output is missing");
-+  return output.data;
-+}
-
-diff --git a/src/audio/separation/backend-selection.ts b/src/audio/separation/backend-selection.ts
---- a/src/audio/separation/backend-selection.ts
-+++ b/src/audio/separation/backend-selection.ts
-@@ -1,78 +1,82 @@
--import { type Backend, WEBGPU_POWER_PREFERENCE } from "@/audio/ort-runtime";
--import { describeError } from "@/audio/separation/worker-log";
--import type { HtdemucsVariant } from "@/audio/separation/model-registry";
--
--type BackendChoice =
--  | { backend: "webgpu"; adapterLabel: string; hasTimestampQuery: boolean | null; hasShaderF16: boolean }
--  /** `requested` when the CPU was asked for, so the reason isn't news. */
--  | { backend: Extract<Backend, "wasm">; reason: string; requested?: true };
--
--interface GpuAdapterInfoLike {
--  vendor?: string;
--  architecture?: string;
--  description?: string;
--  isFallbackAdapter?: boolean;
--}
--
--interface GpuAdapterLike {
--  features?: { has(feature: string): boolean };
--  isFallbackAdapter?: boolean;
--  info?: GpuAdapterInfoLike;
--  requestAdapterInfo?: () => Promise<GpuAdapterInfoLike>;
--}
--
--// A software adapter (e.g. Linux Chrome without Vulkan) stalls HTDemucs for minutes, so use WASM.
--async function chooseBackend(forceWasm: boolean | undefined): Promise<BackendChoice> {
--  if (forceWasm) return { backend: "wasm", reason: "WASM was requested explicitly", requested: true };
--  const gpu = (navigator as Navigator & { gpu?: { requestAdapter(o?: object): Promise<GpuAdapterLike | null> } }).gpu;
--  if (!gpu) return { backend: "wasm", reason: "WebGPU is not available in this browser" };
--
--  let adapter: GpuAdapterLike | null;
--  try {
--    adapter = await gpu.requestAdapter({ powerPreference: WEBGPU_POWER_PREFERENCE });
--  } catch (err) {
--    return { backend: "wasm", reason: `requesting a WebGPU adapter failed (${describeError(err)})` };
--  }
--  if (!adapter) {
--    return {
--      backend: "wasm",
--      reason: "no WebGPU adapter is available (on Linux Chrome, try enabling chrome://flags/#enable-vulkan)",
--    };
--  }
--
--  const info = adapter.info ?? (await adapter.requestAdapterInfo?.().catch(() => undefined));
--  const adapterLabel = [info?.vendor, info?.architecture, info?.description].filter(Boolean).join(" ") || "unknown GPU";
--  if (adapter.isFallbackAdapter ?? info?.isFallbackAdapter) {
--    return {
--      backend: "wasm",
--      reason: `WebGPU only offers a software adapter (${adapterLabel}), which runs on the CPU and is too slow for this model (on Linux Chrome, try enabling chrome://flags/#enable-vulkan)`,
--    };
--  }
--  return {
--    backend: "webgpu",
--    adapterLabel,
--    hasTimestampQuery: adapter.features?.has("timestamp-query") ?? null,
--    hasShaderF16: adapter.features?.has("shader-f16") ?? false,
--  };
--}
--
--// fp16 needs WebGPU shader-f16, and on WASM it is about 4x slower than fp32, so both cases run fp32 instead.
--function runnableVariant(
--  variant: HtdemucsVariant,
--  choice: BackendChoice,
--): { variant: HtdemucsVariant; fallbackReason: string | null } {
--  if (variant !== "fp16") return { variant, fallbackReason: null };
--  if (choice.backend === "wasm") {
--    return { variant: "fp32", fallbackReason: "the fp16 vocal model is slow on WASM (CPU), so using fp32" };
--  }
--  if (!choice.hasShaderF16) {
--    return {
--      variant: "fp32",
--      fallbackReason: `this GPU (${choice.adapterLabel}) has no WebGPU shader-f16 support, so using the fp32 vocal model`,
--    };
--  }
--  return { variant, fallbackReason: null };
--}
--
--export { chooseBackend, runnableVariant };
--export type { BackendChoice };
-+import { nativeModelsEnabled } from "@/audio/native-model-runtime";
-+import { type Backend, WEBGPU_POWER_PREFERENCE } from "@/audio/ort-runtime";
-+import { describeError } from "@/audio/separation/worker-log";
-+import type { HtdemucsVariant } from "@/audio/separation/model-registry";
-+
-+type BackendChoice =
-+  | { backend: "native"; cpuOnly: boolean }
-+  | { backend: "webgpu"; adapterLabel: string; hasTimestampQuery: boolean | null; hasShaderF16: boolean }
-+  /** `requested` when the CPU was asked for, so the reason isn't news. */
-+  | { backend: Extract<Backend, "wasm">; reason: string; requested?: true };
-+
-+interface GpuAdapterInfoLike {
-+  vendor?: string;
-+  architecture?: string;
-+  description?: string;
-+  isFallbackAdapter?: boolean;
-+}
-+
-+interface GpuAdapterLike {
-+  features?: { has(feature: string): boolean };
-+  isFallbackAdapter?: boolean;
-+  info?: GpuAdapterInfoLike;
-+  requestAdapterInfo?: () => Promise<GpuAdapterInfoLike>;
-+}
-+
-+// A software adapter (e.g. Linux Chrome without Vulkan) stalls HTDemucs for minutes, so use WASM.
-+async function chooseBackend(forceWasm: boolean | undefined): Promise<BackendChoice> {
-+  if (await nativeModelsEnabled()) return { backend: "native", cpuOnly: !!forceWasm };
-+  if (forceWasm) return { backend: "wasm", reason: "WASM was requested explicitly", requested: true };
-+  const gpu = (navigator as Navigator & { gpu?: { requestAdapter(o?: object): Promise<GpuAdapterLike | null> } }).gpu;
-+  if (!gpu) return { backend: "wasm", reason: "WebGPU is not available in this browser" };
-+
-+  let adapter: GpuAdapterLike | null;
-+  try {
-+    adapter = await gpu.requestAdapter({ powerPreference: WEBGPU_POWER_PREFERENCE });
-+  } catch (err) {
-+    return { backend: "wasm", reason: `requesting a WebGPU adapter failed (${describeError(err)})` };
-+  }
-+  if (!adapter) {
-+    return {
-+      backend: "wasm",
-+      reason: "no WebGPU adapter is available (on Linux Chrome, try enabling chrome://flags/#enable-vulkan)",
-+    };
-+  }
-+
-+  const info = adapter.info ?? (await adapter.requestAdapterInfo?.().catch(() => undefined));
-+  const adapterLabel = [info?.vendor, info?.architecture, info?.description].filter(Boolean).join(" ") || "unknown GPU";
-+  if (adapter.isFallbackAdapter ?? info?.isFallbackAdapter) {
-+    return {
-+      backend: "wasm",
-+      reason: `WebGPU only offers a software adapter (${adapterLabel}), which runs on the CPU and is too slow for this model (on Linux Chrome, try enabling chrome://flags/#enable-vulkan)`,
-+    };
-+  }
-+  return {
-+    backend: "webgpu",
-+    adapterLabel,
-+    hasTimestampQuery: adapter.features?.has("timestamp-query") ?? null,
-+    hasShaderF16: adapter.features?.has("shader-f16") ?? false,
-+  };
-+}
-+
-+// fp16 needs WebGPU shader-f16, and on WASM it is about 4x slower than fp32, so both cases run fp32 instead.
-+function runnableVariant(
-+  variant: HtdemucsVariant,
-+  choice: BackendChoice,
-+): { variant: HtdemucsVariant; fallbackReason: string | null } {
-+  if (variant !== "fp16") return { variant, fallbackReason: null };
-+  if (choice.backend === "native") return { variant: "fp32", fallbackReason: "using the native-compatible fp32 model" };
-+  if (choice.backend === "wasm") {
-+    return { variant: "fp32", fallbackReason: "the fp16 vocal model is slow on WASM (CPU), so using fp32" };
-+  }
-+  if (!choice.hasShaderF16) {
-+    return {
-+      variant: "fp32",
-+      fallbackReason: `this GPU (${choice.adapterLabel}) has no WebGPU shader-f16 support, so using the fp32 vocal model`,
-+    };
-+  }
-+  return { variant, fallbackReason: null };
-+}
-+
-+export { chooseBackend, runnableVariant };
-+export type { BackendChoice };
 diff --git a/src/audio/separation/roformer/demix.ts b/src/audio/separation/roformer/demix.ts
 --- a/src/audio/separation/roformer/demix.ts
 +++ b/src/audio/separation/roformer/demix.ts
@@ -4094,7 +3321,7 @@ diff --git a/src/audio/separation/roformer/dsp-worker.ts b/src/audio/separation/
 diff --git a/src/audio/separation/roformer/worker-host.ts b/src/audio/separation/roformer/worker-host.ts
 --- a/src/audio/separation/roformer/worker-host.ts
 +++ b/src/audio/separation/roformer/worker-host.ts
-@@ -1,192 +1,194 @@
+@@ -1,192 +1,217 @@
 -import { endWorkerCleanly } from "@/audio/end-worker";
 -import type { InboundMessage, OutboundMessage } from "@/audio/separation/roformer/worker";
 -import type { ProcessOptions, ProcessResult, VocalSeparator } from "@/audio/separation/vocal-separator";
@@ -4333,7 +3560,7 @@ diff --git a/src/audio/separation/roformer/worker-host.ts b/src/audio/separation
 +  private ending: Promise<void> | null = null;
 +  private initTimer: ReturnType<typeof setTimeout> | null = null;
 +
-+  constructor(private readonly backend?: "native" | "webgpu") {}
++  private idleTimer: ReturnType<typeof setTimeout> | null = null;
 +
 +  get busy(): boolean {
 +    return this.pending.size > 0;
@@ -4353,10 +3580,11 @@ diff --git a/src/audio/separation/roformer/worker-host.ts b/src/audio/separation
 +  }
 +
 +  async init(onProgress?: (loaded: number, total: number) => void): Promise<void> {
++    this.clearIdleTimeout();
 +    if (!this.worker) await this.settled();
 +    this.armInitTimeout();
 +    try {
-+      await this.request({ type: "init", backend: this.backend }, (loaded, total) => {
++      await this.request({ type: "init" }, (loaded, total) => {
 +        this.armInitTimeout();
 +        onProgress?.(loaded, total);
 +      });
@@ -4366,6 +3594,8 @@ diff --git a/src/audio/separation/roformer/worker-host.ts b/src/audio/separation
 +  }
 +
 +  async process(opts: ProcessOptions & { blend?: "smooth" | "original" }): Promise<ProcessResult> {
++    this.clearIdleTimeout();
++    if (!this.worker) await this.init();
 +    // A copy is transferred, so the caller's channels stay usable.
 +    const channels = opts.channels.map((c) => new Float32Array(c));
 +    const vocals = await this.request(
@@ -4374,6 +3604,7 @@ diff --git a/src/audio/separation/roformer/worker-host.ts b/src/audio/separation
 +      channels.map((c) => c.buffer),
 +    );
 +    if (!vocals) throw new Error("The vocal model returned no audio.");
++    this.armIdleTimeout();
 +    return { vocals, numChannels: vocals.length, totalFrames: opts.totalFrames };
 +  }
 +
@@ -4397,6 +3628,7 @@ diff --git a/src/audio/separation/roformer/worker-host.ts b/src/audio/separation
 +    const pending = [...this.pending.values()];
 +    this.pending.clear();
 +    this.clearInitTimeout();
++    this.clearIdleTimeout();
 +    const worker = this.worker;
 +    this.worker = null;
 +    for (const p of pending) p.reject(workerError("The vocal model stopped.", "worker-ended"));
@@ -4435,7 +3667,8 @@ diff --git a/src/audio/separation/roformer/worker-host.ts b/src/audio/separation
 +    const seq = ++this.seq;
 +    return new Promise((resolve, reject) => {
 +      this.pending.set(seq, { resolve, reject, onProgress });
-+      this.ensureWorker().postMessage({ ...body, seq } as Request, transfer);
++      try { this.ensureWorker().postMessage({ ...body, seq } as Request, transfer); }
++      catch (error) { this.pending.delete(seq); reject(error); }
 +    });
 +  }
 +
@@ -4449,7 +3682,10 @@ diff --git a/src/audio/separation/roformer/worker-host.ts b/src/audio/separation
 +    }
 +    this.pending.delete(msg.seq);
 +    if (msg.type === "done") pending.resolve(msg.vocals);
-+    else if (msg.type === "cancelled") pending.reject(new DOMException("Cancelled", "AbortError"));
++    else if (msg.type === "cancelled") {
++      pending.reject(new DOMException("Cancelled", "AbortError"));
++      this.armIdleTimeout();
++    }
 +    else {
 +      pending.reject(workerError(msg.message, msg.code));
 +      // After a failure the GPU state is unknown, so the next run starts from a fresh worker.
@@ -4462,6 +3698,20 @@ diff --git a/src/audio/separation/roformer/worker-host.ts b/src/audio/separation
 +    this.pending.clear();
 +    void this.end();
 +    for (const p of pending) p.reject(err);
++  }
++
++  private clearIdleTimeout() {
++    if (this.idleTimer) clearTimeout(this.idleTimer);
++    this.idleTimer = null;
++  }
++
++  private armIdleTimeout() {
++    this.clearIdleTimeout();
++    if (import.meta.env.VITE_COMPOSER_DESKTOP !== "1") return;
++    this.idleTimer = setTimeout(() => {
++      this.idleTimer = null;
++      if (!this.busy) void this.releaseIfIdle();
++    }, 90_000);
 +  }
 +
 +  private armInitTimeout() {
@@ -4481,7 +3731,6 @@ diff --git a/src/audio/separation/roformer/worker-host.ts b/src/audio/separation
 +// -- Exports ------------------------------------------------------------------
 +
 +export { RoformerWorker };
-
 diff --git a/src/audio/separation/roformer/demix.test.ts b/src/audio/separation/roformer/demix.test.ts
 --- a/src/audio/separation/roformer/demix.test.ts
 +++ b/src/audio/separation/roformer/demix.test.ts
@@ -5803,10 +5052,9 @@ diff --git a/src/audio/separation/roformer/benchmark.ts b/src/audio/separation/r
 new file mode 100644
 --- /dev/null
 +++ b/src/audio/separation/roformer/benchmark.ts
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,96 @@
 +import { decodeFileToFloat32, TARGET_SAMPLE_RATE } from "@/audio/separation/audio-codec";
 +import { encodeWavOffThread } from "@/audio/pcm-worker-host";
-+import { nativeModelsEnabled } from "@/audio/native-model-runtime";
 +import { releaseIdleRoformer, disposeSeparationWorker } from "@/audio/separation/shared-separation-worker";
 +import { alignmentWorkerEnded, hubertfaAligner } from "@/audio/alignment/hubertfa/hubertfa-aligner";
 +import { useSeparationStore } from "@/stores/separation";
@@ -5827,7 +5075,6 @@ new file mode 100644
 +    throw new Error("Finish vocal separation or alignment before testing.");
 +  const unlock = claimVocalBenchmark();
 +  try {
-+    if (!(await nativeModelsEnabled())) throw new Error("Turn on native model acceleration and restart Composer before running the comparison.");
 +    if (file.size > 100*1024*1024 || (referenceFile && referenceFile.size > 100*1024*1024))
 +      throw new Error("Use audio files under 100 MB.");
 +    signal.throwIfAborted();
@@ -5849,28 +5096,28 @@ new file mode 100644
 +    hubertfaAligner.release();
 +    await alignmentWorkerEnded();
 +    signal.throwIfAborted();
-+    let smoothWeb: Float32Array[] | undefined;
-+    for (const backend of ["webgpu", "native"] as const) {
++    let originalWeb: Float32Array[] | undefined;
++    for (const backend of ["webgpu"] as const) {
 +      signal.throwIfAborted();
-+      const worker = new RoformerWorker(backend);
-+      const modes = backend === "webgpu" ? ["original","smooth"] as const : ["smooth"] as const;
++      const worker = new RoformerWorker();
++      const modes = ["original","smooth"] as const;
 +      const cancel = () => worker.cancel();
 +      signal.addEventListener("abort", cancel, { once: true });
 +      try {
 +        const loadStart = performance.now();
-+        onStatus(backend === "webgpu" ? "Loading WebView2 WebGPU models…" : "Loading native DirectML models…");
++        onStatus("Loading WebView2 WebGPU models…");
 +        let loadSeconds: number;
 +        try {
 +          await worker.init((done,total) => onStatus(`${backend}: loading ${Math.round(100*done/Math.max(total,1))}%`));
 +          loadSeconds = (performance.now()-loadStart)/1000;
 +        } catch (error) {
 +          signal.throwIfAborted();
-+          onResult({ label: backend === "native" ? "Native DirectML" : "WebView2 WebGPU", error: String(error) });
++          onResult({ label: "WebView2 WebGPU", error: String(error) });
 +          continue;
 +        }
 +        for (const blend of modes) {
 +          signal.throwIfAborted();
-+          const label = backend === "native" ? "Native DirectML · smooth" : "WebView2 WebGPU · " + blend;
++          const label = "WebView2 WebGPU · " + blend;
 +          try {
 +            onStatus(label + " · processing");
 +            const at = performance.now();
@@ -5880,8 +5127,8 @@ new file mode 100644
 +            signal.throwIfAborted();
 +            if (result.vocals.some(c => c.length !== end-start || c.some(x => !Number.isFinite(x)))) throw new Error("Invalid vocal output");
 +            const sdr = reference ? siSdr(result.vocals, reference) : undefined;
-+            const difference = backend === "native" && smoothWeb ? rmsDifference(smoothWeb,result.vocals) : undefined;
-+            if (backend === "webgpu" && blend === "smooth") smoothWeb = result.vocals;
++            const difference = blend === "smooth" && originalWeb ? rmsDifference(originalWeb,result.vocals) : undefined;
++            if (blend === "original") originalWeb = result.vocals;
 +            const wav = await encodeWavOffThread(result.vocals.map(c => c.slice()), TARGET_SAMPLE_RATE);
 +            signal.throwIfAborted();
 +            onResult({label, seconds, loadSeconds, sdr, difference, wav});
@@ -5902,18 +5149,17 @@ new file mode 100644
 +    onStatus("Comparison complete");
 +  } finally { unlock(); }
 +}
-
 diff --git a/src/ui/settings/vocal-benchmark.tsx b/src/ui/settings/vocal-benchmark.tsx
 new file mode 100644
 --- /dev/null
 +++ b/src/ui/settings/vocal-benchmark.tsx
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,69 @@
 +import { useEffect, useRef, useState } from "react";
 +import { Button } from "@/ui/button";
 +import { benchmarkVocals, type BenchmarkResult } from "@/audio/separation/roformer/benchmark";
 +
 +type Row = Omit<BenchmarkResult, "wav"> & { url?: string };
-+export function VocalBenchmark({ enabled }: { enabled: boolean }) {
++export function VocalBenchmark() {
 +  const [file, setFile] = useState<File>();
 +  const [reference, setReference] = useState<File>();
 +  const [offset, setOffset] = useState("0");
@@ -5950,8 +5196,7 @@ new file mode 100644
 +  }
 +  return <div className="rounded-xl border border-(--divider) p-3 my-3 space-y-3">
 +    <div className="text-sm font-medium">Vocal separation comparison (experimental)</div>
-+    <p className="text-xs text-(--muted)">Runs the same 16-second excerpt through original WebGPU blending, smooth WebGPU blending and native DirectML smooth blending. Model load and processing times are separate. Native CPU fallback is excluded. Runs sequentially; do not start another GPU-heavy task.</p>
-+    {!enabled && <p className="text-xs">Enable native model acceleration and restart Composer first.</p>}
++    <p className="text-xs text-(--muted)">Runs the same 16-second excerpt through original and smooth WebGPU blending. Model load and processing times are separate. Runs sequentially; do not start another GPU-heavy task.</p>
 +    <label className="block text-xs">Mixed audio
 +      <input className="block mt-1 max-w-full" type="file" accept="audio/*,.flac,.wav,.mp3,.m4a,.ogg" disabled={running} onChange={e=>setFile(e.target.files?.[0])}/>
 +    </label>
@@ -5962,7 +5207,7 @@ new file mode 100644
 +      <input className="block mt-1 w-24 rounded-md border border-(--divider) bg-transparent p-1" type="number" min="0" step="1" value={offset} disabled={running} onChange={e=>setOffset(e.target.value)}/>
 +    </label>
 +    <div className="flex gap-2">
-+      <Button variant="secondary" size="lg" disabled={!enabled || !file || running} onClick={()=>void run()}>Run comparison</Button>
++      <Button variant="secondary" size="lg" disabled={!file || running} onClick={()=>void run()}>Run comparison</Button>
 +      {running && <Button variant="secondary" size="lg" onClick={()=>{control.current?.abort();setStatus("Stopping after active GPU work…");}}>Cancel</Button>}
 +    </div>
 +    <div role="status" className="text-xs break-words">{status}</div>
@@ -5971,11 +5216,10 @@ new file mode 100644
 +      {row.error ? <p className="text-xs break-words">{row.error}</p> : <>
 +        <p className="text-xs">Processing: {row.seconds?.toFixed(2)} s · Model load (shared per engine): {row.loadSeconds?.toFixed(2)} s</p>
 +        {row.sdr !== undefined && <p className="text-xs">SI-SDR vs clean reference: {row.sdr?.toFixed(2) ?? "Unavailable"} dB</p>}
-+        {row.difference !== undefined && <p className="text-xs">RMS difference from smooth WebGPU: {row.difference?.toExponential(3) ?? "Unavailable"}</p>}
++        {row.difference !== undefined && <p className="text-xs">RMS difference from original WebGPU: {row.difference?.toExponential(3) ?? "Unavailable"}</p>}
 +        {row.url && <><audio controls preload="none" className="w-full" src={row.url}/><a className="text-xs underline" href={row.url} download={row.label.replace(/[^a-z0-9]+/gi,"-")+".wav"}>Save vocals WAV</a></>}
 +      </>}
 +    </div>)}
-+    <p className="text-xs text-(--muted)">Higher SI-SDR is better only with a correctly aligned reference. Without one, listen to the outputs; RMS difference alone is not a quality score. GPU selection can differ by backend, and unsupported operators may execute on CPU. The first run may include GPU warm-up.</p>
++    <p className="text-xs text-(--muted)">Higher SI-SDR is better only with a correctly aligned reference. Without one, listen to the outputs; RMS difference alone is not a quality score. Unsupported GPU operators may execute on CPU. The first run may include GPU warm-up.</p>
 +  </div>;
 +}
-

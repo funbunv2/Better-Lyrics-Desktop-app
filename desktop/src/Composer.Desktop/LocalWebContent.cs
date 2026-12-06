@@ -7,7 +7,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Composer.Desktop;
 
-internal sealed class LocalWebContent(string directory, Func<bool> nativeModelsEnabled)
+internal sealed class LocalWebContent(string directory)
 {
     private const int Port = 4173;
     public static readonly Uri EditorUri = new($"http://localhost:{Port}/");
@@ -28,27 +28,12 @@ internal sealed class LocalWebContent(string directory, Func<bool> nativeModelsE
         });
 
         var server = builder.Build();
-        var nativeModels = new NativeModelInference(nativeModelsEnabled);
-        server.Lifetime.ApplicationStopped.Register(nativeModels.Dispose);
         server.Use(async (context, next) =>
         {
             var host = context.Request.Host;
             if (host.Port != Port || (host.Host != EditorUri.Host && host.Host != PreviewUri.Host))
             {
                 context.Response.StatusCode = StatusCodes.Status400BadRequest;
-                return;
-            }
-
-            if (context.Request.Path.StartsWithSegments("/__desktop/native-models"))
-            {
-                if (host.Host != EditorUri.Host)
-                {
-                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                    return;
-                }
-                var limit = context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>();
-                if (limit is { IsReadOnly: false }) limit.MaxRequestBodySize = NativeModelInference.MaxModelBytes;
-                await nativeModels.HandleAsync(context);
                 return;
             }
 
@@ -87,7 +72,6 @@ internal sealed class LocalWebContent(string directory, Func<bool> nativeModelsE
         }
         catch
         {
-            nativeModels.Dispose();
             await server.DisposeAsync();
             throw;
         }

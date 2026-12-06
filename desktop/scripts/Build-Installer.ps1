@@ -25,10 +25,6 @@ if (Test-Path -LiteralPath $publish) {
 $project = Join-Path $root 'src/Composer.Desktop/Composer.Desktop.csproj'
 $icon = Join-Path $root 'src/Composer.Desktop/Composer.ico'
 dotnet publish $project -c Release -r win-x64 --self-contained -o $publish -p:Version=$Version
-$nativeGraphs = Join-Path $root '.cache/native-roformer'
-if (Test-Path -LiteralPath (Join-Path $nativeGraphs 'manifest.json')) {
-    Copy-Item -LiteralPath $nativeGraphs -Destination (Join-Path $publish 'native-roformer') -Recurse -Force
-}
 $updaterProject = Join-Path $root 'src/Composer.Updater/Composer.Updater.csproj'
 $updaterOutput = Join-Path $artifacts "updater-$Version"
 dotnet publish $updaterProject -c Release -r win-x64 --self-contained -o $updaterOutput -p:Version=$Version

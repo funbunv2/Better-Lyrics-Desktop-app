@@ -8,7 +8,7 @@ This policy covers the unofficial Windows desktop adaptation of Better Lyrics Co
 
 Composer stores projects, imported audio, lyrics, timing information, song metadata, generated vocal stems, cached AI models, preferences, and other editing state on your device. Its WebView2 profile and desktop preferences are stored under `%LOCALAPPDATA%\Better Lyrics Composer`. Optional recovery copies and files you export are saved locally. Exported files may contain song metadata and other information you enter.
 
-The application processes imported local audio and runs vocal separation, lyric alignment, beat detection and pitch detection on your device. These model-inference features do not require uploading your local audio to a remote inference service. The desktop application's internal HTTP server is bound to loopback and is used for its local editor and native-model interface.
+The application processes imported local audio and runs vocal separation, lyric alignment, beat detection and pitch detection on your device. These model-inference features do not require uploading your local audio to a remote inference service. The desktop application's internal HTTP server is bound to loopback and is used for its local editor.
 
 ## Network requests and third-party services
 
@@ -30,8 +30,6 @@ Third-party integrations and availability can differ between builds, configurati
 ## Use, sharing and retention
 
 The desktop project uses local information to provide editing, playback, recovery, export and configured integrations. It does not operate a separate central account or project-storage service for ordinary local editing. This policy does not promise that third-party services do not log requests or retain submitted information.
-
-Native model profiling may store a bounded local diagnostic log containing stage timings and GPU memory budget/usage, without audio or lyric contents. It is not uploaded by this feature.
 
 Local information generally remains on your device until deleted, cleared through the application, or removed manually. Uninstalling the application may not remove the user profile, cached files, exported files or backups. Third-party retention and deletion are governed by the applicable service. Information you voluntarily post in public GitHub issues or submit to public lyric databases may be visible to others.
 

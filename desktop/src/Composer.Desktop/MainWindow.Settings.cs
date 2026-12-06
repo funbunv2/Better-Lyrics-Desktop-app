@@ -14,7 +14,7 @@ public partial class MainWindow
 
     private sealed record DesktopPreferences(bool AutoUpdates = true, bool RememberWindow = true,
         string ExportFolder = "", double? Left = null, double? Top = null,
-        double? Width = null, double? Height = null, bool Maximized = false, bool RecoveryCopies = false, bool NativeModelInference = false);
+        double? Width = null, double? Height = null, bool Maximized = false, bool RecoveryCopies = false);
 
     private DesktopPreferences desktopPreferences = LoadDesktopPreferences();
 
@@ -119,7 +119,6 @@ public partial class MainWindow
             autoUpdates = desktopPreferences.AutoUpdates,
             rememberWindow = desktopPreferences.RememberWindow,
             recoveryCopies = desktopPreferences.RecoveryCopies,
-            nativeModelInference = desktopPreferences.NativeModelInference,
             dataFolder = DesktopDataFolder,
             exportFolder = desktopPreferences.ExportFolder,
         }));
@@ -137,10 +136,6 @@ public partial class MainWindow
                 case "update-download": _ = DownloadSelectedUpdateAsync(); return;
                 case "update-cancel": activeUpdate?.Cancel(); return;
                 case "update-install": InstallSelectedUpdate(); return;
-                case "nativeModelInference":
-                    desktopPreferences = desktopPreferences with { NativeModelInference = value };
-                    StoreDesktopPreferences();
-                    break;
                 case "recoveryCopies":
                     desktopPreferences = desktopPreferences with { RecoveryCopies = value };
                     StoreDesktopPreferences();
