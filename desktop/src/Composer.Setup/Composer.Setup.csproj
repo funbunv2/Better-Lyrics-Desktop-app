@@ -14,6 +14,8 @@
     <DebugType>none</DebugType>
   </PropertyGroup>
   <ItemGroup>
+    <Resource Include="../Composer.Desktop/Composer.ico" Link="Brand/Composer.ico" />
+    <EmbeddedResource Include="ThemePresets.json" LogicalName="Composer.Setup.ThemePresets.json" />
     <Compile Include="../Composer.Updater/WindowsInstaller.cs" Link="WindowsInstaller.cs" />
     <EmbeddedResource Include="$(SetupMsi)" LogicalName="Composer.Setup.Package.msi" Condition="'$(SetupMsi)' != ''" />
     <EmbeddedResource Include="$(SetupHash)" LogicalName="Composer.Setup.Package.sha256" Condition="'$(SetupHash)' != ''" />

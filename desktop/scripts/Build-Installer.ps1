@@ -39,5 +39,26 @@ $setupHash = Join-Path $artifacts "setup-$Version.sha256"
 dotnet publish $setupProject -c Release -r win-x64 --self-contained -o $setupOutput -p:Version=$Version "-p:SetupMsi=$installer" "-p:SetupHash=$setupHash"
 $setup = Join-Path $artifacts "BetterLyricsComposer-$Version-Setup.exe"
 Copy-Item -LiteralPath (Join-Path $setupOutput 'ComposerSetup.exe') -Destination $setup -Force
+# Confirm the final published apphost has a real embedded icon resource (not just a managed WPF resource).
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class SetupIconResource {
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr LoadLibraryEx(string path, IntPtr file, uint flags);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] static extern bool EnumResourceNames(IntPtr module, IntPtr type, Callback callback, IntPtr param);
+    [DllImport("kernel32.dll")] static extern bool FreeLibrary(IntPtr module);
+    delegate bool Callback(IntPtr module, IntPtr type, IntPtr name, IntPtr param);
+    public static bool HasIcon(string path) {
+        var module = LoadLibraryEx(path, IntPtr.Zero, 2);
+        if (module == IntPtr.Zero) return false;
+        try {
+            bool found = false;
+            EnumResourceNames(module, new IntPtr(14), (m,t,n,p) => { found = true; return false; }, IntPtr.Zero);
+            return found;
+        } finally { FreeLibrary(module); }
+    }
+}
+'@
+if (-not [SetupIconResource]::HasIcon($setup)) { throw 'The setup executable has no embedded icon group.' }
 Write-Host $installer
 Write-Host $setup

@@ -14,3 +14,5 @@
 Download the **Setup.exe** for the new installation experience. The MSI is still available for unattended installations and the in-app updater.
 
 This is a beta, not the latest stable release.
+
+- Redesigned setup with a branded welcome page, separate installation options and completion screen, saved Composer theme colors, and smoother controls.

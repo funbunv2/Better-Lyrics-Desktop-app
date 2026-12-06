@@ -6,6 +6,10 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+using System.Text.Json;
+using System.Runtime.InteropServices;
 using System.Windows.Shell;
 using Microsoft.Win32;
 using Composer.Updater;
@@ -24,8 +28,14 @@ internal static class Program
 
 internal sealed class SetupWindow : Window
 {
-    private static readonly Brush Bg = Paint("#1a1a1c"), Surface = Paint("#28292c"),
-        Ink = Paint("#ffffff"), Muted = Paint("#b0b0b6"), Accent = Paint("#818cf8"), OnAccent = Paint("#ffffff");
+    private static readonly SetupPalette Palette = SetupPalette.Load();
+    private static readonly Brush Bg = Paint(Palette.Background), Surface = Paint(Palette.Surface),
+        Ink = Paint(Palette.Text), Muted = Paint(Palette.Muted), Accent = Paint(Palette.Accent), OnAccent = Paint(Palette.OnAccent);
+    private static readonly Brush Edge = Paint(Palette.Edge), Field = Paint(Palette.Field);
+    private readonly StackPanel welcome;
+    private readonly Border stageCard;
+    private readonly TextBlock stageLabel;
+    private int page;
     private static readonly string DefaultFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Better Lyrics Composer");
     private const string Executable = "BetterLyricsComposer.exe";
     private readonly string? existingFolder = FindExistingFolder();
@@ -42,39 +52,70 @@ internal sealed class SetupWindow : Window
     public SetupWindow()
     {
         Title = "Better Lyrics Composer · Setup";
-        Width = 540; SizeToContent = SizeToContent.Height;
+        Width = 600; Height = 590;
+        UseLayoutRounding = true;
+        SnapsToDevicePixels = true;
+        TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         WindowStyle = WindowStyle.None;
-        AllowsTransparency = true;
-        Background = Brushes.Transparent;
+        AllowsTransparency = false;
+        Background = Bg;
+        SourceInitialized += (_, _) =>
+        {
+            // Use the native Windows 11 compositor for rounded corners rather than a layered window.
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            int round = 2;
+            try { DwmSetWindowAttribute(hwnd, 33, ref round, sizeof(int)); } catch (DllNotFoundException) { }
+        };
+        try
+        {
+            var icon = BitmapFrame.Create(new Uri("pack://application:,,,/Brand/Composer.ico"));
+            Icon = icon;
+        }
+        catch { /* The embedded executable icon remains available to Explorer. */ }
         FontFamily = new FontFamily("Segoe UI");
         TaskbarItemInfo = new TaskbarItemInfo();
-        var shell = new Border { Background = Bg, CornerRadius = new CornerRadius(16), BorderBrush = Surface,
-            BorderThickness = new Thickness(1), Padding = new Thickness(26) };
+        var shell = new Border { Background = Bg, BorderBrush = Edge,
+            BorderThickness = new Thickness(1), Padding = new Thickness(28, 20, 28, 24) };
         Content = shell;
+        var root = new DockPanel { LastChildFill = true };
+        shell.Child = root;
         var layout = new StackPanel();
-        shell.Child = layout;
 
         var top = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 24) };
+        DockPanel.SetDock(top, Dock.Top);
+        root.Children.Add(top);
         close = MakeButton("×", Close, false);
         close.Width = 34; close.Height = 30; close.Padding = new Thickness(0);
         DockPanel.SetDock(close, Dock.Right);
         top.Children.Add(close);
-        var brand = Text("Composer   /   Setup", 14, Muted);
+        var brand = Text("BETTER LYRICS  /  COMPOSER", 12, Muted);
         brand.VerticalAlignment = VerticalAlignment.Center;
         brand.MouseLeftButtonDown += (_, _) => { try { DragMove(); } catch (InvalidOperationException) { } };
         top.Children.Add(brand);
-        layout.Children.Add(top);
-
+        stageLabel = Text("01 / 03   ·   Welcome", 12, Muted);
+        stageLabel.Margin = new Thickness(0, 0, 0, 12);
+        layout.Children.Add(stageLabel);
+        var mark = new Image { Source = Icon, Width = 56, Height = 56, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 12) };
+        RenderOptions.SetBitmapScalingMode(mark, BitmapScalingMode.HighQuality);
+        layout.Children.Add(mark);
         heading = Text(existingFolder is null ? "Install Composer" : "Update Composer", 25, Ink);
         heading.FontWeight = FontWeights.SemiBold;
         layout.Children.Add(heading);
         subtitle = Text("Better Lyrics Composer · " + version, 13, Muted);
         subtitle.Margin = new Thickness(0, 6, 0, 20);
         layout.Children.Add(subtitle);
+        welcome = new StackPanel();
+        welcome.Children.Add(Text(existingFolder is null ? "Set up Better Lyrics Composer on your PC." : "Update your existing Composer installation. Your projects and preferences will stay intact.", 15, Ink));
+        var welcomeHint = Text("Choose your installation options on the next page.", 13, Muted);
+        welcomeHint.Margin = new Thickness(0, 10, 0, 0);
+        welcome.Children.Add(welcomeHint);
+        layout.Children.Add(welcome);
 
-        var card = new Border { Background = Surface, CornerRadius = new CornerRadius(12), Padding = new Thickness(18) };
+        var card = new Border { Background = Surface, BorderBrush = Edge, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Padding = new Thickness(16) };
+        card.Visibility = Visibility.Collapsed;
+        stageCard = card;
         layout.Children.Add(card);
         var body = new StackPanel();
         card.Child = body;
@@ -85,9 +126,10 @@ internal sealed class SetupWindow : Window
         browse = MakeButton("Browse…", Browse, false);
         DockPanel.SetDock(browse, Dock.Right);
         pathRow.Children.Add(browse);
-        folder = new TextBox { Text = existingFolder ?? DefaultFolder, Background = Bg, Foreground = Ink,
-            BorderBrush = Muted, BorderThickness = new Thickness(1), Padding = new Thickness(9, 8, 9, 8),
+        folder = new TextBox { Text = existingFolder ?? DefaultFolder, Background = Field, Foreground = Ink,
+            BorderBrush = Edge, BorderThickness = new Thickness(1), Padding = new Thickness(9, 8, 9, 8),
             VerticalContentAlignment = VerticalAlignment.Center, CaretBrush = Ink, FontSize = 13 };
+        folder.Template = FieldTemplate();
         System.Windows.Automation.AutomationProperties.SetName(folder, "Installation folder");
         pathRow.Children.Add(folder);
         options.Children.Add(pathRow);
@@ -113,15 +155,109 @@ internal sealed class SetupWindow : Window
         layout.Children.Add(detail);
 
         var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
-        cancel = MakeButton("Cancel", Close, false);
-        primary = MakeButton(existingFolder is null ? "Install" : "Update", () => _ = InstallOrFinishAsync(), true);
-        footer.Children.Add(cancel); footer.Children.Add(primary); layout.Children.Add(footer);
+        cancel = MakeButton("Cancel", BackOrClose, false);
+        primary = MakeButton("Continue", () => _ = NextAsync(), true);
+        footer.Children.Add(cancel); footer.Children.Add(primary);
+        DockPanel.SetDock(footer, Dock.Bottom);
+        root.Children.Add(footer);
+        root.Children.Add(layout);
         Closing += (_, e) => { if (busy) e.Cancel = true; };
+    }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+    private void AnimatePage()
+    {
+        var target = page == 0 ? (UIElement)welcome : stageCard;
+        target.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(170))
+        { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+    }
+
+    private async Task NextAsync()
+    {
+        if (page == 0)
+        {
+            page = 1;
+            welcome.Visibility = Visibility.Collapsed;
+            stageCard.Visibility = Visibility.Visible;
+            stageLabel.Text = "02 / 03   ·   Installation";
+            heading.Text = "Installation options";
+            primary.Content = existingFolder is null ? "Install" : "Update";
+            cancel.Content = "Back";
+            AnimatePage();
+            return;
+        }
+        await InstallOrFinishAsync();
+    }
+
+    private void BackOrClose()
+    {
+        if (page != 1 || busy || installed) { Close(); return; }
+        page = 0;
+        stageCard.Visibility = Visibility.Collapsed;
+        welcome.Visibility = Visibility.Visible;
+        stageLabel.Text = "01 / 03   ·   Welcome";
+        heading.Text = existingFolder is null ? "Install Composer" : "Update Composer";
+        primary.Content = "Continue";
+        cancel.Content = "Cancel";
+        detail.Text = "";
+        AnimatePage();
+    }
+
+    private static ControlTemplate FieldTemplate()
+    {
+        var border = new FrameworkElementFactory(typeof(Border));
+        border.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
+        border.SetValue(Border.BackgroundProperty, Field);
+        border.SetValue(Border.BorderBrushProperty, Edge);
+        border.SetValue(Border.BorderThicknessProperty, new Thickness(1));
+        var host = new FrameworkElementFactory(typeof(ScrollViewer), "PART_ContentHost");
+        host.SetValue(FrameworkElement.MarginProperty, new Thickness(9, 7, 9, 7));
+        border.AppendChild(host);
+        var template = new ControlTemplate(typeof(TextBox)) { VisualTree = border };
+        var focus = new Trigger { Property = UIElement.IsKeyboardFocusedProperty, Value = true };
+        focus.Setters.Add(new Setter(Border.BorderBrushProperty, Accent, "fieldBorder"));
+        // The named element is the actual border, not the TextBox shell.
+        border.Name = "fieldBorder";
+        template.Triggers.Add(focus);
+        return template;
     }
 
     private static Brush Paint(string hex) => new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
     private static TextBlock Text(string value, double size, Brush color) => new() { Text = value, FontSize = size, Foreground = color, TextWrapping = TextWrapping.Wrap };
-    private static CheckBox Check(string label, bool value) => new() { Content = label, IsChecked = value, Foreground = Ink, Margin = new Thickness(0, 5, 0, 5), FontSize = 13 };
+    private static CheckBox Check(string label, bool value)
+    {
+        var check = new CheckBox { Content = label, IsChecked = value, Foreground = Ink, Margin = new Thickness(0, 6, 0, 6), FontSize = 13, Cursor = Cursors.Hand };
+        var dock = new FrameworkElementFactory(typeof(DockPanel));
+        var box = new FrameworkElementFactory(typeof(Border), "checkBox");
+        box.SetValue(FrameworkElement.WidthProperty, 18d);
+        box.SetValue(FrameworkElement.HeightProperty, 18d);
+        box.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 0, 9, 0));
+        box.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
+        box.SetValue(Border.BackgroundProperty, Field);
+        box.SetValue(Border.BorderBrushProperty, Edge);
+        box.SetValue(Border.BorderThicknessProperty, new Thickness(1));
+        var tick = new FrameworkElementFactory(typeof(TextBlock), "tick");
+        tick.SetValue(TextBlock.TextProperty, "✓");
+        tick.SetValue(TextBlock.ForegroundProperty, OnAccent);
+        tick.SetValue(TextBlock.FontWeightProperty, FontWeights.Bold);
+        tick.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        tick.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        tick.SetValue(UIElement.VisibilityProperty, Visibility.Hidden);
+        box.AppendChild(tick);
+        dock.AppendChild(box);
+        var content = new FrameworkElementFactory(typeof(ContentPresenter));
+        content.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        dock.AppendChild(content);
+        var template = new ControlTemplate(typeof(CheckBox)) { VisualTree = dock };
+        var selected = new Trigger { Property = System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty, Value = true };
+        selected.Setters.Add(new Setter(Border.BackgroundProperty, Accent, "checkBox"));
+        selected.Setters.Add(new Setter(UIElement.VisibilityProperty, Visibility.Visible, "tick"));
+        template.Triggers.Add(selected);
+        check.Template = template;
+        return check;
+    }
 
     private static Button MakeButton(string text, Action action, bool primary)
     {
@@ -201,8 +337,8 @@ internal sealed class SetupWindow : Window
         TaskbarItemInfo.ProgressState = value.HasValue ? TaskbarItemProgressState.Normal : TaskbarItemProgressState.Indeterminate;
         if (value is double n)
         {
-            progress.Value = Math.Clamp(n, 0, 100);
-            TaskbarItemInfo.ProgressValue = progress.Value / 100;
+            progress.BeginAnimation(ProgressBar.ValueProperty, new DoubleAnimation(Math.Clamp(n, 0, 100), TimeSpan.FromMilliseconds(120)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+            TaskbarItemInfo.ProgressValue = Math.Clamp(n, 0, 100) / 100;
             progressText.Text = $"Installing · {n:0}%";
         }
         else progressText.Text = "Installing…";
@@ -241,8 +377,13 @@ internal sealed class SetupWindow : Window
         close.IsEnabled = cancel.IsEnabled = primary.IsEnabled = false;
         options.Visibility = Visibility.Collapsed;
         progressPanel.Visibility = Visibility.Visible;
+        page = 2;
+        stageLabel.Text = "03 / 03   ·   Installing";
         heading.Text = "Installing Composer";
+        AnimatePage();
         detail.Text = "Extracting and verifying the installer…";
+        progress.BeginAnimation(ProgressBar.ValueProperty, null);
+        progress.Value = 0;
         progress.IsIndeterminate = true;
         var shortcut = desktopShortcut.IsChecked == true;
         var staging = Path.Combine(Path.GetTempPath(), "BetterLyricsComposer-setup-" + Guid.NewGuid().ToString("N"));
@@ -274,6 +415,7 @@ internal sealed class SetupWindow : Window
             ShowProgress(100);
             progressText.Text = "Installation complete";
             heading.Text = "Composer is ready";
+            stageLabel.Text = "03 / 03   ·   Complete";
             subtitle.Text = version + " · Installed successfully";
             detail.Text = result == 0 ? "Installed to " + destination : "Windows needs to restart to finish the installation.";
             if (result != 0) launch.IsChecked = false;
@@ -285,6 +427,8 @@ internal sealed class SetupWindow : Window
         }
         catch (Exception error)
         {
+            page = 1;
+            stageLabel.Text = "02 / 03   ·   Try again";
             heading.Text = "Setup couldn't finish";
             detail.Text = error.Message + (File.Exists(log) ? "\nLog: " + log : "");
             progress.IsIndeterminate = false;
