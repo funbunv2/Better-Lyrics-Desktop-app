@@ -1,4 +1,6 @@
-# Setup beta
+# Setup and vocal separation beta
+
+- Fixed the high-quality vocal model retry using audio buffers that were already transferred to another worker.
 
 - Added a standalone Composer setup wizard instead of the standard Windows Installer popup.
 - Choose an install folder on a fresh installation, add a desktop shortcut and choose whether to open Composer when setup is finished.

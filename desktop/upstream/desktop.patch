@@ -2393,7 +2393,7 @@ diff --git a/src/audio/separation/roformer/session-chain.ts b/src/audio/separati
 diff --git a/src/audio/separation/roformer/worker.ts b/src/audio/separation/roformer/worker.ts
 --- a/src/audio/separation/roformer/worker.ts
 +++ b/src/audio/separation/roformer/worker.ts
-@@ -1,229 +1,247 @@
+@@ -1,229 +1,255 @@
 -/// <reference lib="webworker" />
 -import { type ShutdownReply, type ShutdownRequest, answerShutdown } from "@/audio/end-worker";
 -import { type Ort, loadOrt } from "@/audio/ort-runtime";
@@ -2819,7 +2819,10 @@ diff --git a/src/audio/separation/roformer/worker.ts b/src/audio/separation/rofo
 +    else {
 +      let vocals: Float32Array[] | null;
 +      try {
-+        vocals = await separate(seq, request.channels, request.totalFrames, isCancelled);
++        // loadSong transfers ownership of its channel buffers to the DSP worker.
++        // Preserve the originals only for the native attempt, which may retry with WebGPU.
++        const channels = chain?.native ? request.channels.map(channel => new Float32Array(channel)) : request.channels;
++        vocals = await separate(seq, channels, request.totalFrames, isCancelled);
 +      } catch (error) {
 +        if (!chain?.native || isCancelled() || !runtime) throw error;
 +        await releaseSessionChain(chain.sessions);
@@ -2834,6 +2837,11 @@ diff --git a/src/audio/separation/roformer/worker.ts b/src/audio/separation/rofo
 +            onProgress: () => {},
 +          }, false);
 +        } finally { clearInterval(watch); }
++        if (isCancelled()) {
++          post({ type: "cancelled", seq });
++          return;
++        }
++        post({ type: "progress", seq, loaded: 0, total: demixPlan(request.totalFrames).starts.length });
 +        vocals = await separate(seq, request.channels, request.totalFrames, isCancelled);
 +      }
 +      if (!vocals) post({ type: "cancelled", seq });
