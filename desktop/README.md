@@ -27,6 +27,12 @@ pwsh -NoProfile -File scripts/Build-Installer.ps1 -Version 1.0.0
 
 Run the commands from the `desktop` directory in the GitHub fork. The installer script uses a pinned WiX compiler in the build cache and also produces a runnable app folder at `artifacts/win-x64-1.0.0`.
 
+## Automatic Windows builds
+
+The Desktop Windows workflow runs on pushes to `main`, and can also be started manually from the repository's Actions tab. If Actions is disabled for this fork, enable workflows first. Download the MSI and matching Composer source ZIP from the completed run's Artifacts section.
+
+Normal builds use the version in `src/Composer.Desktop/Composer.Desktop.csproj`. To publish a new release, push a new tag such as `v1.0.1` after testing the build. The tag supplies the installer version and the workflow creates a GitHub release with both downloads. Existing releases and tags are not changed by normal builds.
+
 ## Update Composer
 
 ```powershell

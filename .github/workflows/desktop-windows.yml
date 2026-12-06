@@ -1,0 +1,109 @@
+name: Desktop Windows
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Enable Corepack
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (-not (Get-Command corepack -ErrorAction SilentlyContinue)) {
+            npm install --global corepack
+          }
+          corepack enable
+      - name: Determine installer version
+        id: version
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            if ($env:GITHUB_REF_NAME -notmatch '^v(\d+\.\d+\.\d+)$') {
+              throw 'Release tags must use vMAJOR.MINOR.PATCH.'
+            }
+            $version = $Matches[1]
+          } else {
+            [xml]$project = Get-Content desktop/src/Composer.Desktop/Composer.Desktop.csproj -Raw
+            $version = [string]($project.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ } | Select-Object -First 1)
+            if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid project version.' }
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Build Windows MSI
+        shell: pwsh
+        env:
+          BUILD_VERSION: ${{ steps.version.outputs.version }}
+        run: ./desktop/scripts/Build-Installer.ps1 -Version $env:BUILD_VERSION
+      - name: Archive matching patched Composer source
+        shell: pwsh
+        env:
+          BUILD_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = (Resolve-Path desktop).Path
+          $source = Join-Path $root '.cache/composer'
+          $pin = Get-Content (Join-Path $root 'upstream/composer.json') -Raw | ConvertFrom-Json
+          $patch = Join-Path $root 'upstream/desktop.patch'
+          $worktree = Join-Path $env:RUNNER_TEMP "composer-source-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $archive = Join-Path $root "artifacts/BetterLyricsComposer-$env:BUILD_VERSION-composer-source.zip"
+          git -C $source worktree add --detach $worktree $pin.commit
+          try {
+            git -C $worktree apply --check $patch
+            git -C $worktree apply $patch
+            git -C $worktree add -A
+            $tree = git -C $worktree write-tree
+            git -C $worktree archive --format=zip "--output=$archive" $tree
+          } finally {
+            git -C $source worktree remove --force $worktree
+          }
+      - name: Upload installer and source
+        uses: actions/upload-artifact@v4
+        with:
+          name: BetterLyricsComposer-${{ steps.version.outputs.version }}-win-x64
+          path: |
+            desktop/artifacts/BetterLyricsComposer-*-win-x64.msi
+            desktop/artifacts/BetterLyricsComposer-*-composer-source.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: BetterLyricsComposer-*-win-x64
+          merge-multiple: true
+          path: release
+      - name: Publish versioned release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release/*.msi release/*.zip
+          else
+            gh release create "$TAG" release/*.msi release/*.zip --verify-tag --title "Better Lyrics Desktop app ${TAG#v}" --generate-notes
+          fi
