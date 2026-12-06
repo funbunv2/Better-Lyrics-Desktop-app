@@ -156,6 +156,10 @@ def main():
         try:
             parts = split(original)
             if len(parts) < 2: raise ValueError("No safe partition boundary")
+            if [v.name for v in parts[0].graph.input] != [v.name for v in original.graph.input]:
+                raise ValueError("First partition must retain original input interface")
+            if [v.name for v in parts[-1].graph.output] != [v.name for v in original.graph.output]:
+                raise ValueError("Final partition must retain original output interface")
             if idx == 6: verify(original, parts)
         except Exception as error:
             if idx == 6: raise
@@ -166,7 +170,8 @@ def main():
             filename = f"part{idx:02d}-{i:02d}.onnx"
             onnx.save_model(part, out / filename)
             names.append(filename)
-        manifest[digest] = {"files": names, "outputs": [v.name for v in original.graph.output]}
+        manifest[digest] = {"files": names, "outputs": [v.name for v in original.graph.output],
+                            "inputs": [[v.name for v in part.graph.input] for part in parts]}
         print(f"{name}: {len(parts)} fused partitions", flush=True)
     assert files[6][2] in manifest, "The failing graph must be partitioned"
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")

@@ -9,7 +9,7 @@ namespace Composer.Desktop;
 // Their lookup key is the SHA256 of the exact original model supplied by the editor.
 internal sealed class RoformerPartition : IDisposable
 {
-    internal sealed record Plan(string[] Files, string[] Outputs);
+    internal sealed record Plan(string[] Files, string[] Outputs, string[][] Inputs);
     private static readonly string Folder = Path.Combine(AppContext.BaseDirectory, "native-roformer");
     private static readonly Lazy<Dictionary<string, Plan>> Plans = new(() =>
     {
@@ -34,7 +34,7 @@ internal sealed class RoformerPartition : IDisposable
     {
         this.plan = plan;
         this.options = options;
-        if (plan.Files.Length < 2 || plan.Files.Length > 128 ||
+        if (plan.Files.Length < 2 || plan.Files.Length > 128 || plan.Inputs.Length != plan.Files.Length ||
             plan.Files.Any(f => Path.GetFileName(f) != f || !f.EndsWith(".onnx", StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException("Invalid RoFormer partition manifest");
         sessions = new InferenceSession?[plan.Files.Length];
@@ -60,6 +60,7 @@ internal sealed class RoformerPartition : IDisposable
             for (int i = 0; i < sessions.Length; i++)
             {
                 cancellation.ThrowIfCancellationRequested();
+                profile(i + 1, sessions.Length, -1);
                 var session = Get(i);
                 var feeds = session.InputNames.Select(name => values[name]).ToArray();
                 var start = System.Diagnostics.Stopwatch.StartNew();
@@ -73,10 +74,15 @@ internal sealed class RoformerPartition : IDisposable
                     owners.RemoveAt(owners.Count - 1);
                     return result;
                 }
-                // Drop collections whose tensors are no longer needed by later
-                // stages, using the manifest's actual session input names. Loading
-                // future sessions merely for metadata would defeat lazy allocation,
-                // so retain the small bounded live outputs until this graph returns.
+                var needed = plan.Inputs.Skip(i + 1).SelectMany(names => names).ToHashSet();
+                for (int j = owners.Count - 1; j >= 0; j--)
+                {
+                    var owner = owners[j];
+                    if (owner.Any(tensor => needed.Contains(tensor.Name))) continue;
+                    foreach (var tensor in owner) values.Remove(tensor.Name);
+                    owner.Dispose();
+                    owners.RemoveAt(j);
+                }
             }
             throw new InvalidDataException("Empty native partition");
         }

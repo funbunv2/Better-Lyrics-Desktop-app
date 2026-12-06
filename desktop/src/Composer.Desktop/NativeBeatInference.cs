@@ -171,7 +171,7 @@ internal sealed class NativeModelInference : IDisposable
                             ? split.Run(input, context.RequestAborted, (part, count, ms) =>
                             {
                                 stage = $"RoFormer graph {index + 1}/{graphs.Length}, partition {part}/{count} (DirectML)";
-                                Profile(stage, ms);
+                                if (ms >= 0) Profile(stage, ms);
                             })
                             : graph.Session.Run(input);
                         outputs?.Dispose();
