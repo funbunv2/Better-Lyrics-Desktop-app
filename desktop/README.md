@@ -4,7 +4,7 @@ This desktop build runs [Better Lyrics Composer](https://github.com/better-lyric
 
 ## Install and open files
 
-Download the MSI from [GitHub Releases](https://github.com/OMGNOWAY/Better-Lyrics-Desktop-app/releases/latest) and open **Better Lyrics Composer** from Start. Use **Ctrl+O**, drop files on the editor, or select **Open with → Better Lyrics Composer** for a `.composer` file in Explorer. Explorer opens files in the existing window. The desktop profile and autosaves are stored under `%LOCALAPPDATA%\Better Lyrics Composer\WebView2`. To move projects from the website, export a Composer backup there and import it in the desktop app.
+Download the MSI from [GitHub Releases](https://github.com/funbunv2/Better-Lyrics-Desktop-app/releases/latest) and open **Better Lyrics Composer** from Start. Use **Ctrl+O**, drop files on the editor, or select **Open with → Better Lyrics Composer** for a `.composer` file in Explorer. Explorer opens files in the existing window. The desktop profile and autosaves are stored under `%LOCALAPPDATA%\Better Lyrics Composer\WebView2`. To move projects from the website, export a Composer backup there and import it in the desktop app.
 
 Windows needs the [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download). Microsoft offers the **Evergreen Standalone Installer** for offline installation. The MSI includes the .NET desktop and web hosting runtimes.
 

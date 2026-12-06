@@ -1,6 +1,6 @@
 # Better Lyrics Desktop app
 
-A standalone Windows build of Better Lyrics Composer. [Download the Windows installer](https://github.com/OMGNOWAY/Better-Lyrics-Desktop-app/releases/latest) or see the [Visual Studio solution and build instructions](desktop/README.md).
+A standalone Windows build of Better Lyrics Composer. [Download the Windows installer](https://github.com/funbunv2/Better-Lyrics-Desktop-app/releases/latest) or see the [Visual Studio solution and build instructions](desktop/README.md).
 
 The Windows app lives in [desktop/](desktop/). This repository is a fork of [Better Lyrics Composer](https://github.com/better-lyrics/composer).
 

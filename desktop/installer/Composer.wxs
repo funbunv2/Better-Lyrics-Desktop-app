@@ -5,7 +5,7 @@
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <Icon Id="ComposerIcon" SourceFile="$(var.IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="ComposerIcon" />
-    <Property Id="ARPURLINFOABOUT" Value="https://github.com/OMGNOWAY/Better-Lyrics-Desktop-app" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/funbunv2/Better-Lyrics-Desktop-app" />
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="INSTALLFOLDER" Name="Better Lyrics Composer" />
