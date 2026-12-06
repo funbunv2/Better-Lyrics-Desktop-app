@@ -9,7 +9,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>BetterLyricsComposer</AssemblyName>
     <Product>Better Lyrics Composer for Windows</Product>
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <ComposerWebOutput>$(MSBuildThisFileDirectory)../../.cache/web</ComposerWebOutput>
     <ComposerBuildScript>$(MSBuildThisFileDirectory)../../scripts/Build-Web.ps1</ComposerBuildScript>
   </PropertyGroup>

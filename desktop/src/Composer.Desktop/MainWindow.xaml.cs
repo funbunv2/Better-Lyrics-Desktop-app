@@ -34,6 +34,7 @@ public partial class MainWindow : Window
         Loaded += InitializeEditor;
         Closing += PrepareToClose;
         Closed += DisposeEditor;
+        Closed += FinishUpdateOnClose;
     }
 
     private async void InitializeEditor(object sender, RoutedEventArgs e)
@@ -173,6 +174,7 @@ public partial class MainWindow : Window
                 discordPresence.Start();
                 SendPresencePreferences();
                 SendPendingFiles();
+                StartAutomaticUpdateCheck();
                 break;
             case "presence-state":
                 discordPresence.Update(new DiscordActivity(ReadMessageString(body, "area"), ReadMessageString(body, "title"),
@@ -282,7 +284,11 @@ public partial class MainWindow : Window
         }
 
         if (!saved && MessageBox.Show(this, "Composer couldn't confirm that your changes were saved. Close anyway?",
-                Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+                Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+        {
+            CancelPendingUpdate();
+            return;
+        }
 
         requestingClose = true;
         await discordPresence.StopAsync();

@@ -27,6 +27,10 @@ pwsh -NoProfile -File scripts/Build-Installer.ps1 -Version 1.0.0
 
 Run the commands from the `desktop` directory in the GitHub fork. The installer script uses a pinned WiX compiler in the build cache and also produces a runnable app folder at `artifacts/win-x64-1.0.0`.
 
+## App updates
+
+Composer checks GitHub Releases once at startup after the editor is ready. To check manually, open the Windows system menu with **Alt+Space → Check for updates…**. Stable releases with a higher version number are offered for installation. The updater downloads the Windows MSI, checks its expected size and GitHub-provided SHA-256 digest, and asks before closing Composer through its existing autosave process. Windows Installer performs the upgrade; reopen Composer after it finishes. Local project data is retained by the existing per-user upgrade mechanism. Preview Actions artifacts are never offered as updates.
+
 ## Automatic Windows builds
 
 The Desktop Windows workflow runs on pushes to `main`, and can also be started manually from the repository's Actions tab. If Actions is disabled for this fork, enable workflows first. Download the MSI and matching Composer source ZIP from the completed run's Artifacts section.

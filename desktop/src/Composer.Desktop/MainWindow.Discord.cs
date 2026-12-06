@@ -8,6 +8,7 @@ public partial class MainWindow
 {
     private const int SystemCommandMessage = 0x0112;
     private const int DiscordMenuCommand = 0x1F10;
+    private const int UpdateMenuCommand = 0x1F20;
     private const uint MenuSeparator = 0x0800;
     private readonly DiscordPresence discordPresence = new();
 
@@ -18,7 +19,9 @@ public partial class MainWindow
         if (menu == IntPtr.Zero || HwndSource.FromHwnd(handle) is not { } source) return;
 
         AppendMenu(menu, MenuSeparator, 0, null);
-        if (AppendMenu(menu, 0, DiscordMenuCommand, "Discord Rich Presence…")) source.AddHook(HandleDiscordMenu);
+        AppendMenu(menu, 0, DiscordMenuCommand, "Discord Rich Presence…");
+        AppendMenu(menu, 0, UpdateMenuCommand, "Check for updates…");
+        source.AddHook(HandleDiscordMenu);
     }
 
     private IntPtr HandleDiscordMenu(IntPtr handle, int message, IntPtr command, IntPtr parameter, ref bool handled)
@@ -27,6 +30,11 @@ public partial class MainWindow
         {
             handled = true;
             Dispatcher.InvokeAsync(ShowDiscordSettings);
+        }
+        else if (message == SystemCommandMessage && (command.ToInt64() & 0xFFF0) == UpdateMenuCommand)
+        {
+            handled = true;
+            Dispatcher.InvokeAsync(() => { _ = CheckForUpdatesAsync(true); });
         }
         return IntPtr.Zero;
     }
