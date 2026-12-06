@@ -4,7 +4,22 @@
 
   window.addEventListener("composer-desktop:settings-command", (event) => {
     const { command, value } = event.detail ?? {};
-    if (typeof command === "string") bridge.postMessage({ kind: "desktop-settings", command, value });
+    if (typeof command !== "string") return;
+    let colors;
+    if (command === "update-install") {
+      const styles = getComputedStyle(document.documentElement);
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      if (ctx) colors = ["bg-dark", "bg", "text", "accent", "on-accent"].map(name => {
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = "#000000";
+        ctx.fillStyle = styles.getPropertyValue("--color-composer-" + name).trim();
+        ctx.fillRect(0, 0, 1, 1);
+        return "#" + Array.from(ctx.getImageData(0, 0, 1, 1).data.slice(0, 3), n => n.toString(16).padStart(2, "0")).join("");
+      });
+    }
+    bridge.postMessage({ kind: "desktop-settings", command, value, colors });
   });
 
   window.addEventListener("composer-desktop:discord-command", (event) => {

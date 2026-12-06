@@ -25,6 +25,10 @@ if (Test-Path -LiteralPath $publish) {
 $project = Join-Path $root 'src/Composer.Desktop/Composer.Desktop.csproj'
 $icon = Join-Path $root 'src/Composer.Desktop/Composer.ico'
 dotnet publish $project -c Release -r win-x64 --self-contained -o $publish -p:Version=$Version
+$updaterProject = Join-Path $root 'src/Composer.Updater/Composer.Updater.csproj'
+$updaterOutput = Join-Path $artifacts "updater-$Version"
+dotnet publish $updaterProject -c Release -r win-x64 --self-contained -o $updaterOutput -p:Version=$Version
+Copy-Item -LiteralPath (Join-Path $updaterOutput 'ComposerUpdater.exe') -Destination $publish -Force
 $installer = Join-Path $artifacts "BetterLyricsComposer-$Version-win-x64.msi"
 & $wix build (Join-Path $root 'installer/Composer.wxs') -arch x64 -o $installer `
     -d "PublishDir=$publish" -d "Version=$Version" -d "IconPath=$icon"

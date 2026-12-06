@@ -56,7 +56,7 @@ diff --git a/src/desktop-window.css b/src/desktop-window.css
 new file mode 100644
 --- /dev/null
 +++ b/src/desktop-window.css
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,165 @@
 +[data-desktop-header],
 +.desktop-window-bar {
 +  app-region: drag;
@@ -184,6 +184,45 @@ new file mode 100644
 +    width: 2rem;
 +  }
 +}
++
++/* Native overflow surfaces, including settings and text fields, share Composer's theme.
++   The existing OverlayScrollbars timeline and playback controls keep their own behavior. */
++* {
++  scrollbar-width: auto;
++  scrollbar-color: auto;
++}
++*::-webkit-scrollbar {
++  width: 10px;
++  height: 10px;
++  background: transparent;
++}
++*::-webkit-scrollbar-track,
++*::-webkit-scrollbar-corner {
++  background: transparent;
++}
++*::-webkit-scrollbar-thumb {
++  background: color-mix(in oklab, var(--color-composer-text) 22%, transparent);
++  border: 3px solid transparent;
++  background-clip: padding-box;
++  border-radius: 999px;
++}
++*::-webkit-scrollbar-thumb:hover {
++  background-color: color-mix(in oklab, var(--color-composer-text) 38%, transparent);
++}
++*::-webkit-scrollbar-thumb:active {
++  background-color: color-mix(in oklab, var(--color-composer-text) 55%, transparent);
++}
++*::-webkit-scrollbar-button {
++  display: none;
++  width: 0;
++  height: 0;
++}
++@media (forced-colors: active) {
++  *::-webkit-scrollbar-thumb {
++    background-color: ButtonText;
++  }
++}
+
 diff --git a/src/hooks/unison/useOpenProjectArtwork.ts b/src/hooks/unison/useOpenProjectArtwork.ts
 new file mode 100644
 index 0000000..6683ea7

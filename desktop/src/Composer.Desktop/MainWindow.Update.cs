@@ -15,6 +15,7 @@ public partial class MainWindow
     private const long MaximumInstallerBytes = 500L * 1024 * 1024;
     private static readonly HttpClient UpdateHttp = CreateUpdateClient();
     private bool automaticUpdateChecked;
+    private string[] updaterColors = ["#1a1a1c", "#28292c", "#ffffff", "#818cf8", "#ffffff"];
     private sealed record ReleaseAsset(Version Version, string Url, string Name, long Size, string Hash);
     private ReleaseAsset? availableRelease;
     private string? verifiedInstaller;
@@ -158,6 +159,11 @@ public partial class MainWindow
     private void InstallSelectedUpdate()
     {
         if (phase != "ready" || verifiedInstaller is null || requestingClose || !editorReady) return;
+        if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "ComposerUpdater.exe")))
+        {
+            NotifyEditor("The updater is missing. Reinstall Composer from the latest release.");
+            return;
+        }
         pendingUpdateInstaller = verifiedInstaller;
         verifiedInstaller = null;
         phase = "installing";
@@ -229,30 +235,40 @@ public partial class MainWindow
         }
     }
 
+    // Start the independent, temporary updater before closing so a launch failure leaves work accessible.
+    private bool StartPreparedUpdater()
+    {
+        if (pendingUpdateInstaller is not { } path) return true;
+        try
+        {
+            var release = availableRelease ?? throw new InvalidOperationException("Missing release metadata.");
+            var helper = Path.Combine(Path.GetDirectoryName(path)!, "ComposerUpdater.exe");
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "ComposerUpdater.exe"), helper, true);
+            var start = new ProcessStartInfo(helper) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(helper)! };
+            using var current = Process.GetCurrentProcess();
+            foreach (var arg in new[] { path, Path.Combine(AppContext.BaseDirectory, "BetterLyricsComposer.exe"),
+                release.Hash, release.Version.ToString(), current.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                current.StartTime.ToUniversalTime().Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture) }.Concat(updaterColors))
+                start.ArgumentList.Add(arg);
+            using var process = Process.Start(start);
+            if (process is null) throw new InvalidOperationException("The updater did not start.");
+            pendingUpdateInstaller = null;
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            KeepUpdateAfterCancelledClose();
+            NotifyEditor("Could not start the updater. " + error.Message);
+            return false;
+        }
+    }
+
     private void FinishUpdateOnClose(object? sender, EventArgs e)
     {
         updateWindowClosed = true;
         activeUpdate?.Cancel();
         if (verifiedInstaller is { } staged) DeleteUpdate(staged);
-        if (pendingUpdateInstaller is not { } path) return;
-        pendingUpdateInstaller = null;
-        try
-        {
-            var installer = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "msiexec.exe"))
-            {
-                UseShellExecute = false,
-            };
-            installer.ArgumentList.Add("/i");
-            installer.ArgumentList.Add(path);
-            using var process = Process.Start(installer);
-            if (process is null) throw new InvalidOperationException("Windows Installer did not start.");
-        }
-        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
-        {
-            MessageBox.Show("Windows Installer could not start. Download the update from GitHub Releases. " + error.Message,
-                Title, MessageBoxButton.OK, MessageBoxImage.Warning);
-            DeleteUpdate(path);
-        }
+        if (pendingUpdateInstaller is { } pending) DeleteUpdate(pending);
     }
 
     private static void DeleteUpdate(string path)
@@ -260,7 +276,9 @@ public partial class MainWindow
         try
         {
             File.Delete(path);
-            Directory.Delete(Path.GetDirectoryName(path)!);
+            var directory = Path.GetDirectoryName(path)!;
+            File.Delete(Path.Combine(directory, "ComposerUpdater.exe"));
+            Directory.Delete(directory);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {

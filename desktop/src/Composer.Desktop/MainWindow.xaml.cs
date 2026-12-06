@@ -213,6 +213,13 @@ public partial class MainWindow : Window
                 break;
             case "desktop-settings":
                 var settingsCommand = ReadMessageString(body, "command");
+                if (settingsCommand == "update-install" && body.TryGetProperty("colors", out var colors)
+                    && colors.ValueKind == JsonValueKind.Array)
+                {
+                    var values = colors.EnumerateArray().Select(color => color.ValueKind == JsonValueKind.String ? color.GetString() ?? "" : "").ToArray();
+                    if (values.Length == 5 && values.All(color => System.Text.RegularExpressions.Regex.IsMatch(color, "^#[0-9a-fA-F]{6}$")))
+                        updaterColors = values;
+                }
                 var settingsValue = body.TryGetProperty("value", out var toggle) && toggle.ValueKind == JsonValueKind.True;
                 Dispatcher.InvokeAsync(() => RunDesktopSettingsCommand(settingsCommand, settingsValue));
                 break;
@@ -326,6 +333,11 @@ public partial class MainWindow : Window
         }
 
         requestingClose = true;
+        if (!StartPreparedUpdater())
+        {
+            requestingClose = false;
+            return;
+        }
         await discordPresence.StopAsync();
         allowClose = true;
         Close();
