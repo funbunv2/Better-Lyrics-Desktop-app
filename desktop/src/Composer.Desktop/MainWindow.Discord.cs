@@ -27,7 +27,7 @@ public partial class MainWindow
         if (message == SystemCommandMessage && (command.ToInt64() & 0xFFF0) == UpdateMenuCommand)
         {
             handled = true;
-            Dispatcher.InvokeAsync(() => { _ = CheckForUpdatesAsync(true); });
+            Dispatcher.InvokeAsync(OpenUpdater);
         }
         return IntPtr.Zero;
     }

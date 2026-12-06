@@ -1,8 +1,8 @@
 diff --git a/src/App.tsx b/src/App.tsx
-index 0e87d79..6b51daf 100644
+index 0e87d79..eab2564 100644
 --- a/src/App.tsx
 +++ b/src/App.tsx
-@@ -33,9 +33,11 @@ import { useProjectStore } from "@/stores/project";
+@@ -33,9 +33,12 @@ import { useProjectStore } from "@/stores/project";
  import { useUIStore } from "@/stores/ui";
  import { GuideCard } from "@/tour/guide-card";
  import { useTour } from "@/tour/use-tour";
@@ -10,11 +10,12 @@ index 0e87d79..6b51daf 100644
  import { useRangePlayback } from "@/views/timeline/use-range-playback";
  import "@/tour/tour-theme.css";
  import { AppHeader } from "@/ui/app-header";
++import { DesktopUpdater } from "@/ui/desktop-updater";
 +import { DesktopPresence } from "@/ui/desktop-presence";
  import { HelpModal } from "@/ui/help-modal";
  import { OverlayHosts } from "@/ui/overlay-hosts";
  import { APP_SETTING_LINK_HOST, SettingLinkContext } from "@/ui/setting-link-context";
-@@ -66,6 +68,8 @@ const AppShell: React.FC = () => {
+@@ -66,6 +69,8 @@ const AppShell: React.FC = () => {
    const navigate = useNavigate();
    const screen = screenForPath(pathname);
    const isEditor = screen === "editor";
@@ -23,10 +24,11 @@ index 0e87d79..6b51daf 100644
    const unisonEnabled = useUnisonFeatures().enabled;
    const [unisonVisited, setUnisonVisited] = useState(screen === "unison");
    if (screen === "unison" && !unisonVisited) setUnisonVisited(true);
-@@ -162,8 +166,10 @@ const AppShell: React.FC = () => {
+@@ -162,8 +167,11 @@ const AppShell: React.FC = () => {
    return (
      <div data-screen={screen} className="flex flex-col h-screen bg-composer-bg-dark text-composer-text">
        <MusicBrainzWarmup />
++      {desktop && <DesktopUpdater />}
 +      {desktop && <DesktopPresence screen={screen} projectCover={publicCover} />}
        <AppHeader
          screen={screen}
@@ -550,248 +552,44 @@ index 99b6408..a191639 100644
        input: {
          app: resolve(__dirname, "index.html"),
 diff --git a/src/ui/settings-modal.tsx b/src/ui/settings-modal.tsx
+index 38f3d5e..46e2ceb 100644
 --- a/src/ui/settings-modal.tsx
 +++ b/src/ui/settings-modal.tsx
-@@ -12,110 +12,116 @@
+@@ -12,6 +12,8 @@ import { revealElement } from "@/ui/reveal-element";
  import { SearchField } from "@/ui/search-field";
  import { BackToHelpChip } from "@/ui/settings/back-to-help-chip";
  import { ChangedSettings } from "@/ui/settings/changed-settings";
--import { ConfirmationsSection } from "@/ui/settings/confirmations-section";
--import { countMatchesBySection, searchSettings } from "@/ui/settings/search-settings";
--import { SettingsSearchQueryContext } from "@/ui/settings/settings-search-query";
--import { SettingsSearchResults } from "@/ui/settings/settings-search-results";
--import { SETTINGS_SECTION_ICONS } from "@/ui/settings/settings-section-icons";
--import { SettingsSectionRows } from "@/ui/settings/settings-section-rows";
--import { ShortcutsSettingsSection } from "@/ui/shortcuts-settings-section";
--import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
--
--// -- Types --------------------------------------------------------------------
--
--interface SettingsModalProps {
--  isOpen: boolean;
--  onClose: () => void;
--}
--
--// -- Sections -----------------------------------------------------------------
--
--const NAV_SECTIONS: readonly ModalNavSection<SettingsSectionId>[] = SETTINGS_SECTIONS.map(({ id, label, heading }) => ({
--  id,
--  label,
--  heading,
--  icon: SETTINGS_SECTION_ICONS[id],
--}));
--
--const SectionContent: React.FC<{ section: SettingsSectionId }> = ({ section }) => {
--  switch (section) {
--    case "changed":
--      return <ChangedSettings />;
--    case "shortcuts":
--      return <ShortcutsSettingsSection />;
--    case "confirmations":
--      return <ConfirmationsSection />;
--    default:
--      return <SettingsSectionRows section={section} />;
--  }
--};
--
--// -- Settings Modal -----------------------------------------------------------
--
--const SettingsModalBody: React.FC = () => {
--  const settingsSection = useUIStore((s) => s.settingsSection);
--  const settingsTarget = useUIStore((s) => s.settingsTarget);
--  const setSettingsSection = useUIStore((s) => s.setSettingsSection);
--  const viewportRef = useRef<HTMLDivElement | null>(null);
--  const settingsQuery = useUIStore((s) => s.settingsQuery);
--  const setSettingsQuery = useUIStore((s) => s.setSettingsQuery);
--  const searchInputRef = useRef<HTMLInputElement>(null);
--  const settingsState = useSettingsStore((s) => s);
--  const results = useMemo(() => searchSettings(settingsQuery, settingsState), [settingsQuery, settingsState]);
--
--  useTypeToSearch(searchInputRef, settingsQuery, setSettingsQuery);
--
--  const revealPendingTarget = useCallback(() => {
--    const viewport = viewportRef.current;
--    const { settingsTarget: target, consumeSettingsTarget } = useUIStore.getState();
--    if (!viewport || !target) return;
--    const row =
--      "setting" in target ? viewport.querySelector<HTMLElement>(`[data-setting-id="${target.setting}"]`) : null;
--    if (row) revealElement(viewport, row);
--    consumeSettingsTarget();
--  }, []);
--
--  useLayoutEffect(() => {
--    if (settingsTarget) revealPendingTarget();
--  }, [settingsTarget, revealPendingTarget]);
--
--  const [initialScrollTop] = useState(() => useUIStore.getState().settingsScrollTop);
--  const [scrollTopRef, trackScrollTop] = useTrackedScrollTop(initialScrollTop);
--  useLayoutEffect(() => () => useUIStore.getState().rememberSettingsScrollTop(scrollTopRef.current), [scrollTopRef]);
--  useScrollTopOnSearch(viewportRef, settingsQuery);
--
--  const navSections = useMemo(() => {
--    if (results) return withMatchCounts(NAV_SECTIONS, countMatchesBySection(results));
--    const changedCount = changedSettingIds(settingsState).length;
--    if (changedCount === 0) return NAV_SECTIONS;
--    return NAV_SECTIONS.map((section) =>
--      section.id === "changed" ? { ...section, trailing: <MatchCount count={changedCount} /> } : section,
--    );
--  }, [results, settingsState]);
--
--  return (
--    <>
--      <ModalNavLayout
--        sections={navSections}
--        activeSection={results ? null : settingsSection}
--        onSectionChange={setSettingsSection}
--        sidebarHeader={
--          <SearchField
--            label="Search settings"
--            value={settingsQuery}
--            onChange={setSettingsQuery}
--            inputRef={searchInputRef}
--          />
--        }
--        contentClassName="px-6 pt-1 pb-4"
--        contentInitialScrollTop={initialScrollTop}
--        contentViewportRef={viewportRef}
--        onContentInitialized={revealPendingTarget}
--        onContentScrollTopChange={trackScrollTop}
--      >
--        <div data-settings-content>
--          <SettingsSearchQueryContext value={settingsQuery}>
--            {results ? <SettingsSearchResults results={results} /> : <SectionContent section={settingsSection} />}
-+import { DesktopSettings } from "@/ui/settings/desktop-settings";
-+import { DiscordSettings } from "@/ui/settings/desktop-discord-settings";
-+import { ConfirmationsSection } from "@/ui/settings/confirmations-section";
-+import { countMatchesBySection, searchSettings } from "@/ui/settings/search-settings";
-+import { SettingsSearchQueryContext } from "@/ui/settings/settings-search-query";
-+import { SettingsSearchResults } from "@/ui/settings/settings-search-results";
-+import { SETTINGS_SECTION_ICONS } from "@/ui/settings/settings-section-icons";
-+import { SettingsSectionRows } from "@/ui/settings/settings-section-rows";
-+import { ShortcutsSettingsSection } from "@/ui/shortcuts-settings-section";
-+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-+
-+// -- Types --------------------------------------------------------------------
-+
-+interface SettingsModalProps {
-+  isOpen: boolean;
-+  onClose: () => void;
-+}
-+
-+// -- Sections -----------------------------------------------------------------
-+
-+const NAV_SECTIONS: readonly ModalNavSection<SettingsSectionId>[] = SETTINGS_SECTIONS.map(({ id, label, heading }) => ({
-+  id,
-+  label,
-+  heading,
-+  icon: SETTINGS_SECTION_ICONS[id],
-+}));
-+
-+const SectionContent: React.FC<{ section: SettingsSectionId }> = ({ section }) => {
-+  switch (section) {
++import { DesktopSettings, desktopMatches } from "@/ui/settings/desktop-settings";
++import { DiscordSettings, discordMatches } from "@/ui/settings/desktop-discord-settings";
+ import { ConfirmationsSection } from "@/ui/settings/confirmations-section";
+ import { countMatchesBySection, searchSettings } from "@/ui/settings/search-settings";
+ import { SettingsSearchQueryContext } from "@/ui/settings/settings-search-query";
+@@ -39,6 +41,10 @@ const NAV_SECTIONS: readonly ModalNavSection<SettingsSectionId>[] = SETTINGS_SEC
+ 
+ const SectionContent: React.FC<{ section: SettingsSectionId }> = ({ section }) => {
+   switch (section) {
 +    case "general":
 +      return <><DesktopSettings /><SettingsSectionRows section={section} /></>;
 +    case "discord":
 +      return <DiscordSettings />;
-+    case "changed":
-+      return <ChangedSettings />;
-+    case "shortcuts":
-+      return <ShortcutsSettingsSection />;
-+    case "confirmations":
-+      return <ConfirmationsSection />;
-+    default:
-+      return <SettingsSectionRows section={section} />;
-+  }
-+};
-+
-+// -- Settings Modal -----------------------------------------------------------
-+
-+const SettingsModalBody: React.FC = () => {
-+  const settingsSection = useUIStore((s) => s.settingsSection);
-+  const settingsTarget = useUIStore((s) => s.settingsTarget);
-+  const setSettingsSection = useUIStore((s) => s.setSettingsSection);
-+  const viewportRef = useRef<HTMLDivElement | null>(null);
-+  const settingsQuery = useUIStore((s) => s.settingsQuery);
-+  const setSettingsQuery = useUIStore((s) => s.setSettingsQuery);
-+  const searchInputRef = useRef<HTMLInputElement>(null);
-+  const settingsState = useSettingsStore((s) => s);
-+  const results = useMemo(() => searchSettings(settingsQuery, settingsState), [settingsQuery, settingsState]);
-+
-+  useTypeToSearch(searchInputRef, settingsQuery, setSettingsQuery);
-+
-+  const revealPendingTarget = useCallback(() => {
-+    const viewport = viewportRef.current;
-+    const { settingsTarget: target, consumeSettingsTarget } = useUIStore.getState();
-+    if (!viewport || !target) return;
-+    const row =
-+      "setting" in target ? viewport.querySelector<HTMLElement>(`[data-setting-id="${target.setting}"]`) : null;
-+    if (row) revealElement(viewport, row);
-+    consumeSettingsTarget();
-+  }, []);
-+
-+  useLayoutEffect(() => {
-+    if (settingsTarget) revealPendingTarget();
-+  }, [settingsTarget, revealPendingTarget]);
-+
-+  const [initialScrollTop] = useState(() => useUIStore.getState().settingsScrollTop);
-+  const [scrollTopRef, trackScrollTop] = useTrackedScrollTop(initialScrollTop);
-+  useLayoutEffect(() => () => useUIStore.getState().rememberSettingsScrollTop(scrollTopRef.current), [scrollTopRef]);
-+  useScrollTopOnSearch(viewportRef, settingsQuery);
-+
-+  const navSections = useMemo(() => {
-+    if (results) return withMatchCounts(NAV_SECTIONS, countMatchesBySection(results));
-+    const changedCount = changedSettingIds(settingsState).length;
-+    if (changedCount === 0) return NAV_SECTIONS;
-+    return NAV_SECTIONS.map((section) =>
-+      section.id === "changed" ? { ...section, trailing: <MatchCount count={changedCount} /> } : section,
-+    );
-+  }, [results, settingsState]);
-+
-+  return (
-+    <>
-+      <ModalNavLayout
-+        sections={navSections}
-+        activeSection={results ? null : settingsSection}
-+        onSectionChange={setSettingsSection}
-+        sidebarHeader={
-+          <SearchField
-+            label="Search settings"
-+            value={settingsQuery}
-+            onChange={setSettingsQuery}
-+            inputRef={searchInputRef}
-+          />
-+        }
-+        contentClassName="px-6 pt-1 pb-4"
-+        contentInitialScrollTop={initialScrollTop}
-+        contentViewportRef={viewportRef}
-+        onContentInitialized={revealPendingTarget}
-+        onContentScrollTopChange={trackScrollTop}
-+      >
-+        <div data-settings-content>
-+          <SettingsSearchQueryContext value={settingsQuery}>
-+            {results ? <><DesktopSettings query={settingsQuery} /><DiscordSettings query={settingsQuery} />{(results.settings.length + results.shortcuts.length > 0 || !/discord|rich presence/i.test(settingsQuery)) && <SettingsSearchResults results={results} />}</> : <SectionContent section={settingsSection} />}
+     case "changed":
+       return <ChangedSettings />;
+     case "shortcuts":
+@@ -115,7 +121,7 @@ const SettingsModalBody: React.FC = () => {
+       >
+         <div data-settings-content>
+           <SettingsSearchQueryContext value={settingsQuery}>
+-            {results ? <SettingsSearchResults results={results} /> : <SectionContent section={settingsSection} />}
++            {results ? <><DesktopSettings query={settingsQuery} /><DiscordSettings query={settingsQuery} />{(results.settings.length + results.shortcuts.length > 0 || (!discordMatches(settingsQuery) && !desktopMatches(settingsQuery).length)) && <SettingsSearchResults results={results} />}</> : <SectionContent section={settingsSection} />}
            </SettingsSearchQueryContext>
          </div>
        </ModalNavLayout>
-diff --git a/src/ui/settings/storage/storage-protection-row.tsx b/src/ui/settings/storage/storage-protection-row.tsx
---- a/src/ui/settings/storage/storage-protection-row.tsx
-+++ b/src/ui/settings/storage/storage-protection-row.tsx
-@@ -41,6 +41,10 @@
- );
- 
- function descriptionFor(status: StorageProtection, browser: BrowserKind): React.ReactNode {
-+  if (import.meta.env.VITE_COMPOSER_DESKTOP === "1") {
-+    if (status === "protected") return "Composer has requested persistent storage for its local app profile.";
-+    return <span>Projects are stored in Composer’s local app profile. Storage protection depends on Windows WebView2. <SettingLink setting="backUpAllProjects" /> regularly to keep a separate backup.</span>;
-+  }
-   if (status === "protected") return PROTECTED_DESCRIPTION;
-   if (status === "unsupported") return <UnsupportedDescription />;
-   return browser === "chromium" ? <ChromiumSteps /> : UNPROTECTED_DESCRIPTION;
 diff --git a/src/ui/settings/desktop-settings.tsx b/src/ui/settings/desktop-settings.tsx
 new file mode 100644
+index 0000000..3f922b6
 --- /dev/null
 +++ b/src/ui/settings/desktop-settings.tsx
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,76 @@
 +import { Button } from "@/ui/button";
 +import { SettingRowLayout } from "@/ui/settings/setting-row-layout";
 +import { useEffect, useState } from "react";
@@ -813,8 +611,13 @@ new file mode 100644
 +  { id: "autoUpdates", title: "Check for updates on startup", description: "Look for new versions when Composer opens.", keywords: "automatic update" },
 +  { id: "rememberWindow", title: "Remember window size and position", description: "Restore the last window layout when Composer opens.", keywords: "window maximize display" },
 +  { id: "data", title: "Local app data", description: "Open the folder containing your local profile and projects.", keywords: "storage projects folder data" },
-+  { id: "exports", title: "Default export and backup folder", description: "Choose where native Save dialogs start.", keywords: "storage files backup export folder save" },
++  { id: "exports", title: "Default export and backup folder", description: "Choose where Windows opens the Save dialog.", keywords: "storage files backup export folder save" },
 +] as const;
++
++function desktopMatches(query: string) {
++  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
++  return rows.filter(row => terms.every(term => (row.title + " " + row.description + " " + row.keywords).toLowerCase().includes(term)));
++}
 +
 +const DesktopSettings: React.FC<{ query?: string }> = ({ query = "" }) => {
 +  const [state, setState] = useState<DesktopState>();
@@ -827,8 +630,7 @@ new file mode 100644
 +    return () => window.removeEventListener("composer-desktop:settings-state", receive);
 +  }, [desktop]);
 +  if (!desktop) return null;
-+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-+  const matches = rows.filter(row => terms.every(term => (row.title + " " + row.description + " " + row.keywords).toLowerCase().includes(term)));
++  const matches = desktopMatches(query);
 +  if (!matches.length) return null;
 +  return (
 +    <section className="border-b border-(--divider) pb-2 mb-2" aria-label="Windows desktop">
@@ -839,7 +641,7 @@ new file mode 100644
 +            <div className="text-sm font-medium">{row.title}</div>
 +            <div className="text-xs text-(--muted) mt-1 break-all">
 +              {row.description}
-+              {row.id === "updates" && state && <div className="mt-1">Installed version: {state.version}</div>}
++              {row.id === "updates" && state && <div className="mt-1">Installed version {state.version}</div>}
 +              {row.id === "data" && state && <div className="mt-1">{state.dataFolder}</div>}
 +              {row.id === "exports" && state && <div className="mt-1">{state.exportFolder || "Windows default"}</div>}
 +            </div>
@@ -863,7 +665,7 @@ new file mode 100644
 +  );
 +};
 +
-+export { DesktopSettings };
++export { DesktopSettings, desktopMatches };
 diff --git a/src/stores/settings-catalog.ts b/src/stores/settings-catalog.ts
 --- a/src/stores/settings-catalog.ts
 +++ b/src/stores/settings-catalog.ts
@@ -1057,69 +859,54 @@ diff --git a/src/ui/settings/settings-section-icons.ts b/src/ui/settings/setting
    shortcuts: IconKeyboard,
    confirmations: IconAlertTriangle,
 diff --git a/src/stores/settings-catalog-entries-storage.ts b/src/stores/settings-catalog-entries-storage.ts
+index a93a1f9..e435aa6 100644
 --- a/src/stores/settings-catalog-entries-storage.ts
 +++ b/src/stores/settings-catalog-entries-storage.ts
-@@ -27,32 +27,34 @@
-     description: "Ask the browser not to clear Composer's data when disk space runs low.",
-     keywords: ["persist", "persisted", "protect", "cleanup", "browser"],
-     group: "Usage",
--  },
--  keepYouTubeAudio: {
--    section: "storage",
--    label: "Keep YouTube audio",
--    keywords: ["youtube", "cache"],
--    settingKey: "keepYouTubeAudio",
--    group: "Audio",
--    descriptionFor: (state) => keepYouTubeAudioDescription(state.keepYouTubeAudio, state.experiments.youtubeBridge),
--  },
--  smartCleanup: {
--    section: "storage",
--    label: "Smart cleanup",
+@@ -23,10 +23,10 @@ const STORAGE_CATALOG_ENTRIES = {
+   },
+   storageProtection: {
+     section: "storage",
+-    label: "Storage protection",
+-    description: "Ask the browser not to clear Composer's data when disk space runs low.",
+-    keywords: ["persist", "persisted", "protect", "cleanup", "browser"],
+-    group: "Usage",
++    label: "Project recovery copies",
++    description: "Keep a separate .composer file for each project you edit. Includes lyrics and timings. Audio stays in the project library.",
++    keywords: ["recovery", "backup", "disk", "folder"],
++    group: "Saving",
+   },
+   keepYouTubeAudio: {
+     section: "storage",
+@@ -39,8 +39,9 @@ const STORAGE_CATALOG_ENTRIES = {
+   smartCleanup: {
+     section: "storage",
+     label: "Smart cleanup",
 -    description:
 -      "When space runs low or you pass the limit, remove vocal stems first, then YouTube audio you haven't opened in a while. Local files and the open project are never removed.",
--    keywords: ["cleanup", "space"],
--    settingKey: "smartCleanup",
--    group: "Audio",
--  },
--  storageLimit: {
--    section: "storage",
--    label: "Storage limit",
--    description: "Cleanup starts when your projects and stems pass this size. Downloaded models don't count.",
--    keywords: ["limit", "quota"],
--    settingKey: "storageLimit",
--    group: "Audio",
--    visibleWhen: (state) => state.smartCleanup,
-+    visibleWhen: () => import.meta.env.VITE_COMPOSER_DESKTOP !== "1",
-+  },
-+  keepYouTubeAudio: {
-+    section: "storage",
-+    label: "Keep YouTube audio",
-+    keywords: ["youtube", "cache"],
-+    settingKey: "keepYouTubeAudio",
-+    group: "Audio",
-+    descriptionFor: (state) => keepYouTubeAudioDescription(state.keepYouTubeAudio, state.experiments.youtubeBridge),
-+  },
-+  smartCleanup: {
-+    section: "storage",
-+    label: "Smart cleanup",
 +    description: import.meta.env.VITE_COMPOSER_DESKTOP === "1"
 +      ? "When the drive runs low on space, remove unused vocal stems first, then cached YouTube audio. Local files and the open project are never removed."
 +      : "When space runs low or you pass the limit, remove vocal stems first, then YouTube audio you haven't opened in a while. Local files and the open project are never removed.",
-+    keywords: ["cleanup", "space"],
-+    settingKey: "smartCleanup",
-+    group: "Audio",
-+  },
-+  storageLimit: {
-+    section: "storage",
-+    label: "Storage limit",
-+    description: "Cleanup starts when your projects and stems pass this size. Downloaded models don't count.",
-+    keywords: ["limit", "quota"],
-+    settingKey: "storageLimit",
-+    group: "Audio",
+     keywords: ["cleanup", "space"],
+     settingKey: "smartCleanup",
+     group: "Audio",
+@@ -52,7 +53,7 @@ const STORAGE_CATALOG_ENTRIES = {
+     keywords: ["limit", "quota"],
+     settingKey: "storageLimit",
+     group: "Audio",
+-    visibleWhen: (state) => state.smartCleanup,
 +    visibleWhen: (state) => import.meta.env.VITE_COMPOSER_DESKTOP !== "1" && state.smartCleanup,
    },
    projectAudioList: {
      section: "storage",
+@@ -71,7 +72,7 @@ const STORAGE_CATALOG_ENTRIES = {
+   backUpAllProjects: {
+     section: "storage",
+     label: "Back up all projects",
+-    description: "Download every project's lyrics and timings as one file. Audio is not included.",
++    description: "Save every project's lyrics and timings to one backup file. Audio is not included.",
+     keywords: ["backup", "export all", "download"],
+     group: "Saving",
+   },
 diff --git a/src/hooks/useStorageMaintenance.ts b/src/hooks/useStorageMaintenance.ts
 --- a/src/hooks/useStorageMaintenance.ts
 +++ b/src/hooks/useStorageMaintenance.ts
@@ -1133,31 +920,30 @@ diff --git a/src/hooks/useStorageMaintenance.ts b/src/hooks/useStorageMaintenanc
    };
  }
 diff --git a/src/lib/browser-storage.ts b/src/lib/browser-storage.ts
+index 7ef837c..34f1747 100644
 --- a/src/lib/browser-storage.ts
 +++ b/src/lib/browser-storage.ts
-@@ -14,12 +14,36 @@
+@@ -14,9 +14,36 @@ function storageManager(): StorageManager | undefined {
    return typeof navigator === "undefined" ? undefined : navigator.storage;
  }
  
--// -- Reads --------------------------------------------------------------------
--
--async function readStorageEstimate(): Promise<StorageEstimateBytes | undefined> {
--  const manager = storageManager();
--  if (!manager || typeof manager.estimate !== "function") return undefined;
--  const { usage, quota } = await manager.estimate();
 +// -- Native disk capacity -----------------------------------------------------
 +
-+function desktopFreeBytes(): Promise<number | undefined> {
++function desktopDiskEstimate(): Promise<StorageEstimateBytes | undefined> {
 +  return new Promise((resolve) => {
 +    const id = crypto.randomUUID();
-+    const done = (value?: number) => {
++    const done = (value?: StorageEstimateBytes) => {
 +      clearTimeout(timeout);
 +      window.removeEventListener("composer-desktop:disk-result", receive);
 +      resolve(value);
 +    };
 +    const receive = (event: Event) => {
-+      const result = (event as CustomEvent<{ id: string; freeBytes?: number }>).detail;
-+      if (result?.id === id) done(typeof result.freeBytes === "number" && Number.isFinite(result.freeBytes) ? Math.max(0, result.freeBytes) : undefined);
++      const result = (event as CustomEvent<{ id: string; freeBytes?: number; totalBytes?: number }>).detail;
++      if (result?.id !== id) return;
++      const { freeBytes, totalBytes } = result;
++      if (typeof freeBytes === "number" && typeof totalBytes === "number" && totalBytes >= freeBytes && freeBytes >= 0)
++        done({ quota: totalBytes, usage: totalBytes - freeBytes });
++      else done();
 +    };
 +    const timeout = setTimeout(() => done(), 2000);
 +    window.addEventListener("composer-desktop:disk-result", receive);
@@ -1165,24 +951,29 @@ diff --git a/src/lib/browser-storage.ts b/src/lib/browser-storage.ts
 +  });
 +}
 +
-+// -- Reads --------------------------------------------------------------------
-+
-+async function readStorageEstimate(): Promise<StorageEstimateBytes | undefined> {
-+  const manager = storageManager();
-+  if (!manager || typeof manager.estimate !== "function") return undefined;
-+  const { usage, quota } = await manager.estimate();
+ // -- Reads --------------------------------------------------------------------
+ 
+ async function readStorageEstimate(): Promise<StorageEstimateBytes | undefined> {
 +  if (import.meta.env.VITE_COMPOSER_DESKTOP === "1") {
-+    const free = await desktopFreeBytes();
-+    if (free !== undefined) return { usage: usage ?? 0, quota: (usage ?? 0) + free };
++    return desktopDiskEstimate();
 +  }
-   return usage === undefined || quota === undefined ? undefined : { usage, quota };
+   const manager = storageManager();
+   if (!manager || typeof manager.estimate !== "function") return undefined;
+   const { usage, quota } = await manager.estimate();
+@@ -40,6 +67,7 @@ async function requestStorageProtection(): Promise<StorageProtection> {
  }
  
+ function protectStorageForFirstProject(): void {
++  if (import.meta.env.VITE_COMPOSER_DESKTOP === "1") return;
+   requestStorageProtection().catch((error: unknown) => {
+     console.error(LOG_PREFIX, "could not ask the browser to protect storage", error);
+   });
 diff --git a/src/ui/settings/desktop-discord-settings.tsx b/src/ui/settings/desktop-discord-settings.tsx
 new file mode 100644
+index 0000000..b84dd0a
 --- /dev/null
 +++ b/src/ui/settings/desktop-discord-settings.tsx
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,78 @@
 +import { Button } from "@/ui/button";
 +import { SettingRowLayout } from "@/ui/settings/setting-row-layout";
 +import { useEffect, useState } from "react";
@@ -1195,6 +986,11 @@ new file mode 100644
 +const inputStyle = "rounded-lg border border-(--divider) bg-(--layer-1) text-composer-text px-3 py-2 text-sm w-full";
 +function send(command: string, preferences?: DiscordPreferences) {
 +  window.dispatchEvent(new CustomEvent("composer-desktop:discord-command", { detail: { command, preferences } }));
++}
++
++function discordMatches(query: string) {
++  return query.trim().toLowerCase().split(/\s+/).every(term =>
++    "discord rich presence activity song title artwork extra line application id status progress privacy".includes(term));
 +}
 +
 +const DiscordSettings: React.FC<{ query?: string }> = ({ query = "" }) => {
@@ -1216,7 +1012,7 @@ new file mode 100644
 +    send("read");
 +    return () => window.removeEventListener("composer-desktop:discord-state", receive);
 +  }, [desktop]);
-+  if (!desktop || (query && !query.trim().toLowerCase().split(/\s+/).every(term => ("discord rich presence activity song title artwork extra line application id status progress privacy").includes(term)))) return null;
++  if (!desktop || !discordMatches(query)) return null;
 +  if (!state) return <p className="text-sm text-(--muted) py-4">Loading Discord settings…</p>;
 +  const change = <K extends keyof DiscordPreferences,>(key: K, value: DiscordPreferences[K]) => setState(previous => previous ? { ...previous, [key]: value } : previous);
 +  const dirty = JSON.stringify(state) !== JSON.stringify(saved);
@@ -1255,4 +1051,571 @@ new file mode 100644
 +  );
 +};
 +
-+export { DiscordSettings };
++export { DiscordSettings, discordMatches };
+diff --git a/src/audio/decoded-source-audio.browser.test.ts b/src/audio/decoded-source-audio.browser.test.ts
+index 139de74..b8ed612 100644
+--- a/src/audio/decoded-source-audio.browser.test.ts
++++ b/src/audio/decoded-source-audio.browser.test.ts
+@@ -99,6 +99,20 @@ describe("withDecodedSource", () => {
+       decode.mockRestore();
+     });
+ 
++    it("regression: releasing a song while a keep is queued leaves no cached audio", async () => {
++      const source = sineWav(0.5);
++      const pending = keepDecodedSource(source);
++      releaseDecodedSource(source);
++      await pending;
++      const decode = vi.spyOn(BaseAudioContext.prototype, "decodeAudioData");
++      try {
++        await withDecodedSource(source, () => undefined);
++        expect(decode).toHaveBeenCalledOnce();
++      } finally {
++        decode.mockRestore();
++      }
++    });
++
+     it("decodes again after the kept decode is released", async () => {
+       const source = sineWav(0.5);
+       await keepDecodedSource(source);
+diff --git a/src/audio/decoded-source-audio.ts b/src/audio/decoded-source-audio.ts
+index bb26e1a..28e2b20 100644
+--- a/src/audio/decoded-source-audio.ts
++++ b/src/audio/decoded-source-audio.ts
+@@ -28,6 +28,8 @@ const NO_CROP: PrimingCrop = { beforeSeconds: 0, nowSeconds: 0 };
+ // -- Module state -------------------------------------------------------------
+ 
+ const cropBySource = new WeakMap<Blob, PrimingCrop>();
++// A release also invalidates a keep request that is still waiting for its decode.
++const pendingKeeps = new WeakMap<Blob, object>();
+ let previousUse: Promise<void> = Promise.resolve();
+ let kept: { source: Blob; decoded: DecodedSource } | null = null;
+ 
+@@ -83,10 +85,18 @@ function keepDecoded(source: Blob, decoded: DecodedSource): void {
+ }
+ 
+ function keepDecodedSource(source: Blob): Promise<void> {
+-  return withDecodedSource(source, (decoded) => keepDecoded(source, decoded));
++  const request = {};
++  pendingKeeps.set(source, request);
++  return withDecodedSource(source, (decoded) => {
++    if (pendingKeeps.get(source) === request) {
++      pendingKeeps.delete(source);
++      keepDecoded(source, decoded);
++    }
++  });
+ }
+ 
+ function releaseDecodedSource(source: Blob): void {
++  pendingKeeps.delete(source);
+   if (kept?.source === source) kept = null;
+ }
+ 
+diff --git a/src/audio/scrub-preview.ts b/src/audio/scrub-preview.ts
+index 7513333..d774542 100644
+--- a/src/audio/scrub-preview.ts
++++ b/src/audio/scrub-preview.ts
+@@ -1,5 +1,4 @@
+ import { SCRUB_HOLD_S, type ScrubBuffer, scrubTo, silenceStretch, useStretchBuffer } from "@/audio/scrub-stretch";
+-import { sharedAudioContext } from "@/audio/shared-audio-context";
+ import { useAudioStore } from "@/stores/audio";
+ import { useSettingsStore } from "@/stores/settings";
+ 
+@@ -26,11 +25,6 @@ let lastEventMs = Number.NEGATIVE_INFINITY;
+ 
+ // -- Audio --------------------------------------------------------------------
+ 
+-function resumeContext(): void {
+-  const ctx = sharedAudioContext();
+-  if (ctx.state === "suspended") void ctx.resume();
+-}
+-
+ function targetVolume(): number {
+   const { isMuted, volume } = useAudioStore.getState();
+   return isMuted ? 0 : volume;
+@@ -94,7 +88,6 @@ function play(time: number, velocity: number): void {
+   const clampedTime = Math.max(0, Math.min(time, buffer.duration));
+   activeSnippet = { time: clampedTime, rate: velocity };
+   lastEventMs = performance.now();
+-  resumeContext();
+   scrubTo({ buffer, time: clampedTime, rate: velocity, volume: targetVolume() });
+ }
+ 
+diff --git a/src/audio/scrub-stretch.ts b/src/audio/scrub-stretch.ts
+index 04cab80..902dfd3 100644
+--- a/src/audio/scrub-stretch.ts
++++ b/src/audio/scrub-stretch.ts
+@@ -1,6 +1,5 @@
+ import type { StretchNode } from "signalsmith-stretch";
+ import stretchWorkletUrl from "signalsmith-stretch?url";
+-import { sharedAudioContext } from "@/audio/shared-audio-context";
+ 
+ // -- Types --------------------------------------------------------------------
+ 
+@@ -30,6 +29,10 @@ const LOG_PREFIX = "[ScrubStretch]";
+ 
+ // -- State --------------------------------------------------------------------
+ 
++// Scrubbing can sleep independently while the main player and audio analysis keep working.
++let scrubContext: AudioContext | null = null;
++let pendingOperations = 0;
++let sleepTimer: ReturnType<typeof setTimeout> | null = null;
+ let stretchPromise: Promise<Stretch> | null = null;
+ let loadedBuffer: ScrubBuffer | null = null;
+ let loading: Promise<void> = Promise.resolve();
+@@ -46,7 +49,8 @@ function createStretch(): Promise<Stretch> {
+   stretchPromise ??= import("signalsmith-stretch")
+     .then(({ default: SignalsmithStretch }) => {
+       SignalsmithStretch.moduleUrl = stretchWorkletUrl;
+-      return SignalsmithStretch(sharedAudioContext());
++      scrubContext ??= new AudioContext();
++      return SignalsmithStretch(scrubContext);
+     })
+     .then((node) => {
+       void node.configure({ blockMs: BLOCK_MS });
+@@ -61,6 +65,24 @@ function createStretch(): Promise<Stretch> {
+   return stretchPromise;
+ }
+ 
++async function whileAwake(run: (stretch: Stretch) => Promise<void>): Promise<void> {
++  if (sleepTimer !== null) clearTimeout(sleepTimer);
++  pendingOperations++;
++  try {
++    const stretch = await createStretch();
++    await scrubContext!.resume();
++    await run(stretch);
++  } finally {
++    if (--pendingOperations === 0) {
++      // Allow the held snippet and its fade to finish before stopping hardware callbacks.
++      sleepTimer = setTimeout(() => {
++        sleepTimer = null;
++        void scrubContext?.suspend().catch((error) => console.warn(LOG_PREFIX, "could not idle scrub audio", error));
++      }, (SCRUB_HOLD_S + FADE_S) * 1000 + 150);
++    }
++  }
++}
++
+ // The samples move into the node, leaving the buffer empty, unless the buffer is lent: then the node gets a copy.
+ // A failed load is logged and forgotten so the next call retries; `loading` itself never rejects.
+ function loadInto(node: StretchNode, buffer: ScrubBuffer | null): Promise<void> {
+@@ -90,8 +112,7 @@ function loadInto(node: StretchNode, buffer: ScrubBuffer | null): Promise<void>
+ function useStretchBuffer(buffer: ScrubBuffer | null): void {
+   latestRequest += 1;
+   if (!buffer && !stretchPromise) return;
+-  createStretch()
+-    .then(({ node }) => loadInto(node, buffer))
++  whileAwake(({ node }) => loadInto(node, buffer))
+     .catch((err: unknown) => console.warn(LOG_PREFIX, "could not create the scrub preview node", err));
+ }
+ 
+@@ -132,12 +153,10 @@ function applyMove(stretch: Stretch, move: ScrubMove): void {
+ function scrubTo(move: ScrubMove): void {
+   latestRequest += 1;
+   const request = latestRequest;
+-  createStretch()
+-    .then(async (stretch) => {
+-      await loadInto(stretch.node, move.buffer);
+-      if (request === latestRequest) applyMove(stretch, move);
+-    })
+-    .catch((err: unknown) => console.warn(LOG_PREFIX, "could not start scrub preview", err));
++  whileAwake(async (stretch) => {
++    await loadInto(stretch.node, move.buffer);
++    if (request === latestRequest) applyMove(stretch, move);
++  }).catch((err: unknown) => console.warn(LOG_PREFIX, "could not start scrub preview", err));
+ }
+ 
+ function silenceStretch(): void {
+diff --git a/src/lib/editor-preference-storage.ts b/src/lib/editor-preference-storage.ts
+new file mode 100644
+index 0000000..4e68df8
+--- /dev/null
++++ b/src/lib/editor-preference-storage.ts
+@@ -0,0 +1,11 @@
++import type { StateStorage } from "zustand/middleware";
++
++declare global {
++  interface Window {
++    composerPreferenceStorage?: StateStorage;
++  }
++}
++
++export function editorPreferenceStorage(): StateStorage {
++  return window.composerPreferenceStorage ?? localStorage;
++}
+diff --git a/src/lib/persistence.ts b/src/lib/persistence.ts
+index d5cf14d..896f0cc 100644
+--- a/src/lib/persistence.ts
++++ b/src/lib/persistence.ts
+@@ -16,6 +16,7 @@ import type { BeatGrid } from "@/domain/tempo/beat-grid";
+ import { ensureOpenProjectId, findOpenProjectId } from "@/lib/open-project-session";
+ import { deleteProjectAudio, saveProjectAudio } from "@/lib/project-audio";
+ import type { IndexViewFields } from "@/lib/project-index-write";
++import { projectFileFrom } from "@/lib/project-file";
+ import { saveProjectRecord } from "@/lib/project-repository";
+ import { SAVED_PROJECT_VERSION, type SavedProject, savedKeptRoot, savedLines } from "@/lib/saved-project";
+ import type { GranularityMode } from "@/stores/project";
+@@ -70,7 +71,13 @@ function buildSavedProject(input: ProjectSaveInput): SavedProject {
+ 
+ async function saveProjectTo(target: Promise<string>, input: ProjectSaveInput, view?: IndexViewFields): Promise<void> {
+   const project = buildSavedProject(input);
+-  await saveProjectRecord(await target, project, { view, lines: input.lines });
++  const id = await target;
++  await saveProjectRecord(id, project, { view, lines: input.lines });
++  if (import.meta.env.VITE_COMPOSER_DESKTOP === "1") {
++    window.dispatchEvent(new CustomEvent("composer-desktop:project-saved", {
++      detail: { id, file: () => projectFileFrom(id, project) },
++    }));
++  }
+ }
+ 
+ // -- Public API ---------------------------------------------------------------
+diff --git a/src/stores/settings-local-bridge.ts b/src/stores/settings-local-bridge.ts
+index 2d9fdcc..611cdfe 100644
+--- a/src/stores/settings-local-bridge.ts
++++ b/src/stores/settings-local-bridge.ts
+@@ -9,7 +9,7 @@ const RUNS_LOCALLY =
+ 
+ function mergeLocalBridge<State extends BridgeExperiments>(persisted: unknown, current: State): State {
+   const merged = { ...current, ...(persisted as Partial<State>) };
+-  if (!RUNS_LOCALLY) return merged;
++  if (!RUNS_LOCALLY || import.meta.env.VITE_COMPOSER_DESKTOP === "1") return merged;
+   return { ...merged, experiments: { ...merged.experiments, youtubeBridge: true } };
+ }
+ 
+diff --git a/src/stores/settings.ts b/src/stores/settings.ts
+index 162804c..e9f1cc9 100644
+--- a/src/stores/settings.ts
++++ b/src/stores/settings.ts
+@@ -2,7 +2,8 @@ import type { BackgroundSeparator } from "@braccato/insync/background-vocal-brac
+ import { DEFAULT_SPLIT_CHARACTER } from "@braccato/insync/split-character-text";
+ import { DEFAULT_MIN_WORD_DURATION } from "@braccato/insync/word-spaces";
+ import { create } from "zustand";
+-import { persist } from "zustand/middleware";
++import { createJSONStorage, persist } from "zustand/middleware";
++import { editorPreferenceStorage } from "@/lib/editor-preference-storage";
+ import type { MusicBrainzLookup } from "@/domain/musicbrainz/lookup-mode";
+ import { DEFAULT_PITCH_LINE_MODE, type PitchLineMode } from "@/domain/pitch/pitch-line-mode";
+ import type { LibrarySort } from "@/domain/project/library-order";
+@@ -268,7 +269,13 @@ const useSettingsStore = create<SettingsState & SettingsActions>()(
+           },
+         })),
+     }),
+-    { name: "composer-settings", version: SETTINGS_PERSIST_VERSION, migrate: migrateSettings, merge: mergeLocalBridge },
++    {
++      name: "composer-settings",
++      storage: createJSONStorage(editorPreferenceStorage),
++      version: SETTINGS_PERSIST_VERSION,
++      migrate: migrateSettings,
++      merge: mergeLocalBridge,
++    },
+   ),
+ );
+ 
+diff --git a/src/stores/shortcut-bindings.ts b/src/stores/shortcut-bindings.ts
+index 16686b8..b896c02 100644
+--- a/src/stores/shortcut-bindings.ts
++++ b/src/stores/shortcut-bindings.ts
+@@ -8,7 +8,8 @@ import {
+   type ShortcutDefinition,
+ } from "@/stores/shortcut-registry";
+ import { create } from "zustand";
+-import { persist } from "zustand/middleware";
++import { createJSONStorage, persist } from "zustand/middleware";
++import { editorPreferenceStorage } from "@/lib/editor-preference-storage";
+ 
+ // -- Types --------------------------------------------------------------------
+ 
+@@ -42,6 +43,7 @@ const useShortcutBindingsStore = create<ShortcutBindingsState>()(
+         }),
+     }),
+     {
++      storage: createJSONStorage(editorPreferenceStorage),
+       name: "composer-shortcut-bindings",
+       version: SHORTCUT_BINDINGS_VERSION,
+       migrate: migrateShortcutBindings,
+diff --git a/src/stores/theme.ts b/src/stores/theme.ts
+index 8b92b27..199f560 100644
+--- a/src/stores/theme.ts
++++ b/src/stores/theme.ts
+@@ -5,7 +5,8 @@ import type { Theme, ThemeId } from "@/domain/theme/model";
+ import { DEFAULT_PRESET_ID, PRESET_BY_ID } from "@/domain/theme/presets";
+ import { applyResolvedTheme } from "@/utils/theme/apply";
+ import { create } from "zustand";
+-import { persist } from "zustand/middleware";
++import { createJSONStorage, persist } from "zustand/middleware";
++import { editorPreferenceStorage } from "@/lib/editor-preference-storage";
+ 
+ // -- Types --------------------------------------------------------------------
+ 
+@@ -135,6 +136,7 @@ const useThemeStore = create<ThemeState & ThemeActions>()(
+       },
+     }),
+     {
++      storage: createJSONStorage(editorPreferenceStorage),
+       name: "composer-theme",
+       version: THEME_PERSIST_VERSION,
+       migrate: migrateTheme,
+diff --git a/src/ui/desktop-updater.tsx b/src/ui/desktop-updater.tsx
+new file mode 100644
+index 0000000..6dbf2c4
+--- /dev/null
++++ b/src/ui/desktop-updater.tsx
+@@ -0,0 +1,95 @@
++import { useEffect, useRef, useState } from "react";
++import { IconDownload, IconCircleCheck, IconRefresh } from "@tabler/icons-react";
++import { toast } from "sonner";
++import { Button } from "@/ui/button";
++import { Modal } from "@/ui/modal";
++import { formatFileSize } from "@/utils/format-file-size";
++
++type Phase = "idle" | "checking" | "current" | "available" | "downloading" | "verifying" | "ready" | "installing" | "error";
++interface Update {
++  phase: Phase;
++  installed: string;
++  latest?: string;
++  receivedBytes: number;
++  totalBytes: number;
++  error?: string;
++  open?: boolean;
++}
++
++function command(command: string) {
++  window.dispatchEvent(new CustomEvent("composer-desktop:settings-command", { detail: { command } }));
++}
++
++export function DesktopUpdater() {
++  const [update, setUpdate] = useState<Update>();
++  const [open, setOpen] = useState(false);
++  const visible = useRef(false);
++  const lastNotice = useRef("");
++  const show = () => {
++    visible.current = true;
++    toast.dismiss("desktop-update");
++    setOpen(true);
++  };
++  useEffect(() => {
++    const receive = (event: Event) => {
++      const next = (event as CustomEvent<Update>).detail;
++      setUpdate(next);
++      if (next.open) show();
++      const key = next.phase + next.latest;
++      const notice = next.phase === "available" ? `Composer ${next.latest} is available` :
++        next.phase === "ready" ? "Your update is ready to install" :
++        next.phase === "error" && next.latest ? "The update download failed" : undefined;
++      if (notice && lastNotice.current !== key) {
++        lastNotice.current = key;
++        if (!visible.current) toast(notice, { id: "desktop-update", action: { label: "View", onClick: show } });
++      }
++    };
++    const notify = (event: Event) => toast.error((event as CustomEvent).detail.message, { id: "desktop-warning" });
++    window.addEventListener("composer-desktop:desktop-update", receive);
++    window.addEventListener("composer-desktop:desktop-notice", notify);
++    command("update-read");
++    return () => {
++      window.removeEventListener("composer-desktop:desktop-update", receive);
++      window.removeEventListener("composer-desktop:desktop-notice", notify);
++    };
++  }, []);
++  if (!update) return null;
++  const { phase, latest, installed, receivedBytes, totalBytes } = update;
++  const titles: Record<Phase, string> = {
++    idle: "Check for updates", checking: "Checking for updates…", current: "You're up to date",
++    available: `Update to Composer ${latest}`, downloading: `Downloading Composer ${latest}`,
++    verifying: "Verifying the installer…", ready: "Ready to install", installing: "Saving your project…",
++    error: "Couldn't complete the update",
++  };
++  const close = () => { visible.current = false; setOpen(false); };
++  const progress = totalBytes ? Math.min(100, Math.round(receivedBytes / totalBytes * 100)) : 0;
++  const Icon = phase === "ready" || phase === "current" ? IconCircleCheck : phase === "checking" ? IconRefresh : IconDownload;
++  return <Modal isOpen={open} onClose={close} title="App updates">
++    <div className="flex items-start gap-3">
++      <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-(--layer-2) text-composer-accent-text">
++        <Icon size={22} aria-hidden="true" />
++      </span>
++      <div role="status">
++        <h3 className="text-base font-semibold">{titles[phase]}</h3>
++        <p className="mt-1 text-sm text-(--muted)">Installed version {installed}</p>
++      </div>
++    </div>
++    {phase === "available" && <p className="mt-4 text-sm">Windows installer · {formatFileSize(totalBytes)}</p>}
++    {phase === "downloading" && <div className="mt-5">
++      <div role="progressbar" aria-label="Downloading installer" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}
++        className="h-2 overflow-hidden rounded-full bg-(--layer-2)">
++        <div style={{ width: progress + "%" }} className="h-full bg-composer-accent" />
++      </div>
++      <p className="mt-2 text-xs text-(--muted) tabular-nums">{formatFileSize(receivedBytes)} of {formatFileSize(totalBytes)} · {progress}%</p>
++    </div>}
++    {phase === "ready" && <p className="mt-4 text-sm">Composer will save your work and close before Windows Installer opens.</p>}
++    {phase === "error" && <p role="alert" className="mt-4 text-sm text-composer-negative">{update.error}</p>}
++    <div className="mt-6 flex flex-wrap justify-end gap-2">
++      {phase === "downloading" && <Button variant="ghost" onClick={() => command("update-cancel")}>Cancel download</Button>}
++      <Button variant="secondary" onClick={close}>{phase === "downloading" ? "Keep editing" : "Close"}</Button>
++      {phase === "available" && <Button variant="primary" onClick={() => command("update-download")}>Download update</Button>}
++      {phase === "error" && <Button variant="primary" onClick={() => command(latest ? "update-download" : "updates")}>Try again</Button>}
++      {phase === "ready" && <Button variant="primary" onClick={() => command("update-install")}>Save and install</Button>}
++    </div>
++  </Modal>;
++}
+diff --git a/src/ui/settings/bridge-install-guide.tsx b/src/ui/settings/bridge-install-guide.tsx
+index 45d5531..bcc15e9 100644
+--- a/src/ui/settings/bridge-install-guide.tsx
++++ b/src/ui/settings/bridge-install-guide.tsx
+@@ -1,12 +1,10 @@
+ import { Button } from "@/ui/button";
+-import { CopyableCommand } from "@/ui/settings/copyable-command";
+ import { BRIDGE_REPO_URL } from "@/utils/composer-bridge-api";
+ import { IconExternalLink, IconRefresh } from "@tabler/icons-react";
+ 
+ // -- Constants ----------------------------------------------------------------
+ 
+ const RELEASES_URL = `${BRIDGE_REPO_URL}/releases/latest`;
+-const INSTALL_CMD = `curl -fsSL ${RELEASES_URL}/download/install.sh | sh`;
+ 
+ // -- Sub-components -----------------------------------------------------------
+ 
+@@ -27,36 +25,21 @@ const BridgeInstallGuide: React.FC<BridgeInstallGuideProps> = ({ onCheckNow }) =
+   <div className="flex flex-col gap-3 text-xs text-composer-text-muted leading-relaxed">
+     <div className="flex flex-col gap-1.5">
+       <StepHeader index={1} title="Install" />
+-      <p>
+-        Open Terminal (macOS or Linux) and paste the command below to install{" "}
+-        <a
+-          href={BRIDGE_REPO_URL}
+-          target="_blank"
+-          rel="noopener noreferrer"
+-          className="underline underline-offset-2 transition-colors hover:text-composer-text"
+-        >
+-          Composer Bridge
+-        </a>
+-        . It picks the right build for your machine, verifies the checksum, and installs to{" "}
+-        <code className="font-mono text-[11px] px-1 bg-composer-bg rounded">/Applications</code> on Mac or{" "}
+-        <code className="font-mono text-[11px] px-1 bg-composer-bg rounded">~/.local/bin</code> on Linux.
+-      </p>
+-      <CopyableCommand command={INSTALL_CMD} copyLabel="Copy install command" />
++      <p>Download the Windows build of Composer Bridge and open it on this PC.</p>
+       <a
+         href={RELEASES_URL}
+         target="_blank"
+         rel="noopener noreferrer"
+         className="text-composer-accent-text underline underline-offset-2 transition-colors hover:text-composer-accent w-fit inline-flex items-center gap-1"
+       >
+-        Windows or manual download <IconExternalLink size={11} />
++        Download for Windows <IconExternalLink size={11} />
+       </a>
+     </div>
+ 
+     <div className="flex flex-col gap-1.5">
+       <StepHeader index={2} title="Launch" />
+       <p>
+-        Open Composer Bridge. The app runs in the background. Look for its icon in your menu bar (Mac) or system tray
+-        (Windows or Linux). Leave it running.
++        Leave Composer Bridge running in the Windows system tray.
+       </p>
+     </div>
+ 
+diff --git a/src/ui/settings/mcp-access-setting.tsx b/src/ui/settings/mcp-access-setting.tsx
+index 12ef5af..6b69ad7 100644
+--- a/src/ui/settings/mcp-access-setting.tsx
++++ b/src/ui/settings/mcp-access-setting.tsx
+@@ -12,7 +12,7 @@ import { useSyncExternalStore } from "react";
+ 
+ const STATUS_COPY: Record<Exclude<McpBridgeStatus, "off">, string> = {
+   connecting: "Waiting for Composer Bridge",
+-  connected: "Connected. Agents can reach the project open in this tab.",
++  connected: "Connected. Agents can reach the project open in Composer.",
+   outdated: "Composer Bridge is running but can't relay agents yet. Update it.",
+ };
+ 
+diff --git a/src/ui/settings/storage/storage-protection-setting.tsx b/src/ui/settings/storage/storage-protection-setting.tsx
+index 029cab5..aac83c4 100644
+--- a/src/ui/settings/storage/storage-protection-setting.tsx
++++ b/src/ui/settings/storage/storage-protection-setting.tsx
+@@ -1,22 +1,26 @@
+-import { useStorageProtection } from "@/hooks/useStorageProtection";
+-import { StorageProtectionRow } from "@/ui/settings/storage/storage-protection-row";
+-import { BROWSER_KIND } from "@/utils/platform";
++import { useEffect, useState } from "react";
++import { Button } from "@/ui/button";
++import { SettingRowLayout } from "@/ui/settings/setting-row-layout";
++import { SettingText } from "@/ui/settings/setting-text";
++import { Switch } from "@/ui/switch";
+ 
+-// -- Component ----------------------------------------------------------------
++const send = (command: string, value?: boolean) =>
++  window.dispatchEvent(new CustomEvent("composer-desktop:settings-command", { detail: { command, value } }));
+ 
+-const StorageProtectionSetting: React.FC = () => {
+-  const { status, isProtecting, protect } = useStorageProtection();
+-
+-  return (
+-    <StorageProtectionRow
+-      status={status}
+-      browser={BROWSER_KIND}
+-      isProtecting={isProtecting}
+-      onProtect={() => void protect()}
+-    />
+-  );
+-};
+-
+-// -- Exports ------------------------------------------------------------------
+-
+-export { StorageProtectionSetting };
++export function StorageProtectionSetting() {
++  const [enabled, setEnabled] = useState<boolean>();
++  useEffect(() => {
++    const receive = (event: Event) => setEnabled((event as CustomEvent).detail.recoveryCopies);
++    window.addEventListener("composer-desktop:settings-state", receive);
++    send("read");
++    return () => window.removeEventListener("composer-desktop:settings-state", receive);
++  }, []);
++  return <SettingRowLayout>
++    <SettingText id="storageProtection" />
++    <div className="flex items-center gap-3">
++      <Button variant="secondary" onClick={() => send("recovery-folder")}>Open folder</Button>
++      {enabled !== undefined && <Switch checked={enabled} label="Keep project recovery copies"
++        onCheckedChange={() => send("recoveryCopies", !enabled)} />}
++    </div>
++  </SettingRowLayout>;
++}
+diff --git a/src/ui/unison/connect-panel.tsx b/src/ui/unison/connect-panel.tsx
+index 1dbafb1..f15a6cf 100644
+--- a/src/ui/unison/connect-panel.tsx
++++ b/src/ui/unison/connect-panel.tsx
+@@ -114,7 +114,7 @@ const ConnectPanel: React.FC<ConnectPanelProps> = ({
+         <h2 className="text-sm font-semibold text-composer-text text-balance">Connect Better Lyrics</h2>
+         <p className="text-[13px] leading-5 text-(--label) text-pretty">{reason}</p>
+       </div>
+-      <div className="flex flex-col gap-2">
++      {import.meta.env.VITE_COMPOSER_DESKTOP !== "1" && <><div className="flex flex-col gap-2">
+         <ExtensionButton
+           waiting={waiting}
+           disabled={state !== "ready" || pending !== null}
+@@ -126,7 +126,7 @@ const ConnectPanel: React.FC<ConnectPanelProps> = ({
+         </p>
+         {failure && !waiting && <ExtensionFailureHint failure={failure} />}
+       </div>
+-      <OrDivider />
++      <OrDivider /></>}
+       <IdentityFileDrop
+         disabled={waiting}
+         onPendingChange={(filePending) => (filePending ? startPending("file") : setPending(null))}
+diff --git a/src/ui/unison/connect-popover.tsx b/src/ui/unison/connect-popover.tsx
+index f7d99d7..399311a 100644
+--- a/src/ui/unison/connect-popover.tsx
++++ b/src/ui/unison/connect-popover.tsx
+@@ -33,7 +33,7 @@ const ConnectPopover: React.FC<ConnectPopoverProps> = ({ trigger, reason, placem
+   const [open, setOpen] = useState(false);
+   const [connecting, setConnecting] = useState(false);
+   const [failure, setFailure] = useState<ExtensionFailure | null>(null);
+-  const detection = useBetterLyricsDetection(armed);
++  const detection = useBetterLyricsDetection(armed && import.meta.env.VITE_COMPOSER_DESKTOP !== "1");
+   const arm = () => setArmed(true);
+   const triggerProps = trigger.props as TriggerProps;
+   const fullWidth = triggerProps.className?.includes("w-full") ?? false;
+@@ -45,6 +45,7 @@ const ConnectPopover: React.FC<ConnectPopoverProps> = ({ trigger, reason, placem
+   };
+ 
+   const connect = async () => {
++    if (import.meta.env.VITE_COMPOSER_DESKTOP === "1") { openPanel(null); return; }
+     setConnecting(true);
+     try {
+       const extensionId = await detectBetterLyrics(queryClient);

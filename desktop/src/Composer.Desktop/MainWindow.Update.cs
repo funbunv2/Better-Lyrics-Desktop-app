@@ -5,7 +5,6 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Windows;
-using System.Windows.Controls;
 using System.Windows.Threading;
 
 namespace Composer.Desktop;
@@ -16,7 +15,39 @@ public partial class MainWindow
     private const long MaximumInstallerBytes = 500L * 1024 * 1024;
     private static readonly HttpClient UpdateHttp = CreateUpdateClient();
     private bool automaticUpdateChecked;
-    private bool checkingUpdate;
+    private sealed record ReleaseAsset(Version Version, string Url, string Name, long Size, string Hash);
+    private ReleaseAsset? availableRelease;
+    private string? verifiedInstaller;
+    private string phase = "idle";
+    private string? updateError;
+    private long receivedBytes;
+    private static readonly Version InstalledVersion = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 0, 0);
+
+    private void PublishUpdate(bool open = false)
+    {
+        if (updateWindowClosed || Editor.CoreWebView2 is not { } webView || !IsEditorAddress(webView.Source)) return;
+        TaskbarItemInfo ??= new System.Windows.Shell.TaskbarItemInfo();
+        TaskbarItemInfo.ProgressState = phase switch
+        {
+            "downloading" => System.Windows.Shell.TaskbarItemProgressState.Normal,
+            "verifying" => System.Windows.Shell.TaskbarItemProgressState.Indeterminate,
+            _ => System.Windows.Shell.TaskbarItemProgressState.None,
+        };
+        TaskbarItemInfo.ProgressValue = availableRelease is { Size: > 0 } asset ? (double)receivedBytes / asset.Size : 0;
+        webView.PostWebMessageAsJson(JsonSerializer.Serialize(new
+        {
+            kind = "desktop-update", phase, open, error = updateError, receivedBytes,
+            installed = InstalledVersion.ToString(3), latest = availableRelease?.Version.ToString(),
+            totalBytes = availableRelease?.Size ?? 0,
+        }));
+    }
+
+    private void OpenUpdater()
+    {
+        if ((phase is "idle" or "current" or "error") && verifiedInstaller is null)
+            _ = CheckForUpdatesAsync(true);
+        else PublishUpdate(true);
+    }
     private bool updateWindowClosed;
     private string? pendingUpdateInstaller;
     private CancellationTokenSource? activeUpdate;
@@ -38,19 +69,21 @@ public partial class MainWindow
 
     private async Task CheckForUpdatesAsync(bool manual)
     {
-        if (checkingUpdate || pendingUpdateInstaller is not null || updateWindowClosed) return;
-        checkingUpdate = true;
+        if (activeUpdate is not null || updateWindowClosed) return;
+        availableRelease = null;
+        updateError = null;
+        phase = "checking";
+        PublishUpdate(manual);
         using var cancellation = new CancellationTokenSource();
         activeUpdate = cancellation;
-        string? downloaded = null;
         try
         {
-            var installed = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 0, 0);
+            var installed = InstalledVersion;
             using var response = await UpdateHttp.GetAsync(
                 $"https://api.github.com/repos/{UpdateRepository}/releases/latest", cancellation.Token);
             if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
             {
-                if (manual && !updateWindowClosed) MessageBox.Show(this, "No published updates are available.", Title);
+                phase = "current";
                 return;
             }
             response.EnsureSuccessStatusCode();
@@ -64,8 +97,7 @@ public partial class MainWindow
             var current = new Version(installed.Major, installed.Minor, Math.Max(0, installed.Build));
             if (latest <= current)
             {
-                if (manual && !updateWindowClosed)
-                    MessageBox.Show(this, $"You're up to date (version {current}).", Title);
+                phase = "current";
                 return;
             }
 
@@ -81,64 +113,72 @@ public partial class MainWindow
                 || digest is null || !Regex.IsMatch(digest, @"^sha256:[0-9a-fA-F]{64}$")
                 || size <= 0 || size > MaximumInstallerBytes)
                 throw new InvalidDataException("The release installer could not be verified.");
-            if (updateWindowClosed || requestingClose) return;
-            if (MessageBox.Show(this, $"Version {latest} is available. You're running {current}.\n\nDownload and install the update? Composer will save your work before closing.",
-                Title, MessageBoxButton.YesNo, MessageBoxImage.Information, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-
-            downloaded = await DownloadUpdateAsync(expectedUrl, name, size, digest[7..], cancellation);
-            if (updateWindowClosed || cancellation.IsCancellationRequested) return;
-            if (requestingClose) return;
-            if (MessageBox.Show(this, $"Version {latest} is ready to install. Close Composer and open Windows Installer now?",
-                Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes) != MessageBoxResult.Yes) return;
-            pendingUpdateInstaller = downloaded;
-            downloaded = null;
-            Close();
+            availableRelease = new(latest, expectedUrl, name, size, digest[7..]);
+            phase = "available";
         }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-        catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or UnauthorizedAccessException
-            or JsonException or InvalidOperationException or KeyNotFoundException or FormatException or OperationCanceledException
-            or CryptographicException)
-        {
-            Trace.TraceWarning("Composer update failed: {0}", error.Message);
-            if (!updateWindowClosed && (manual || downloaded is not null || updateDownloadStarted))
-                Warn("Composer couldn't complete the update. " + error.Message);
-        }
-        finally
-        {
-            if (downloaded is not null) DeleteUpdate(downloaded);
-            activeUpdate = null;
-            checkingUpdate = false;
-            updateDownloadStarted = false;
-        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { phase = "idle"; }
+        catch (Exception error) when (IsUpdateError(error)) { SetUpdateError(error); }
+        finally { activeUpdate = null; PublishUpdate(); }
     }
 
-    private bool updateDownloadStarted;
+    private static bool IsUpdateError(Exception error) => error is HttpRequestException or IOException or InvalidDataException
+        or UnauthorizedAccessException or JsonException or InvalidOperationException or KeyNotFoundException
+        or FormatException or OperationCanceledException or CryptographicException;
+
+    private void SetUpdateError(Exception error)
+    {
+        Trace.TraceWarning("Composer update failed: {0}", error.Message);
+        updateError = error is OperationCanceledException ? "The request timed out. Try again." : error.Message;
+        phase = "error";
+    }
+
+    private async Task DownloadSelectedUpdateAsync()
+    {
+        if (phase is not ("available" or "error") || availableRelease is not { } release
+            || activeUpdate is not null || requestingClose || updateWindowClosed) return;
+        using var cancellation = new CancellationTokenSource();
+        activeUpdate = cancellation;
+        phase = "downloading";
+        receivedBytes = 0;
+        updateError = null;
+        PublishUpdate();
+        try
+        {
+            var path = await DownloadUpdateAsync(release.Url, release.Name, release.Size, release.Hash, cancellation);
+            if (updateWindowClosed || cancellation.IsCancellationRequested) { DeleteUpdate(path); phase = "available"; }
+            else { verifiedInstaller = path; phase = "ready"; }
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { phase = "available"; }
+        catch (Exception error) when (IsUpdateError(error)) { SetUpdateError(error); }
+        finally { activeUpdate = null; PublishUpdate(); }
+    }
+
+    private void InstallSelectedUpdate()
+    {
+        if (phase != "ready" || verifiedInstaller is null || requestingClose || !editorReady) return;
+        pendingUpdateInstaller = verifiedInstaller;
+        verifiedInstaller = null;
+        phase = "installing";
+        PublishUpdate();
+        Close();
+    }
+
+    private void KeepUpdateAfterCancelledClose()
+    {
+        if (pendingUpdateInstaller is null) return;
+        verifiedInstaller = pendingUpdateInstaller;
+        pendingUpdateInstaller = null;
+        phase = "ready";
+        PublishUpdate(true);
+    }
 
     private async Task<string> DownloadUpdateAsync(string url, string name, long size, string expectedHash,
         CancellationTokenSource cancellation)
     {
-        updateDownloadStarted = true;
         var token = cancellation.Token;
         var directory = Path.Combine(Path.GetTempPath(), "BetterLyricsComposer-update-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         var path = Path.Combine(directory, name);
-        var progress = new ProgressBar { Minimum = 0, Maximum = 100, Height = 12, Margin = new Thickness(0, 12, 0, 12) };
-        var status = new TextBlock { Text = "Connecting to GitHub…" };
-        var cancel = new Button { Content = "Cancel", Padding = new Thickness(14, 5, 14, 5), HorizontalAlignment = HorizontalAlignment.Right };
-        var panel = new StackPanel { Margin = new Thickness(20) };
-        panel.Children.Add(status);
-        panel.Children.Add(progress);
-        panel.Children.Add(cancel);
-        var dialog = new Window
-        {
-            Owner = this, Title = "Downloading Composer update", Width = 400, SizeToContent = SizeToContent.Height,
-            ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            ShowInTaskbar = false, Content = panel,
-        };
-        bool finished = false;
-        cancel.Click += (_, _) => cancellation.Cancel();
-        dialog.Closing += (_, _) => { if (!finished) cancellation.Cancel(); };
-        dialog.Show();
         try
         {
             using var downloadTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -164,14 +204,17 @@ public partial class MainWindow
                     await output.WriteAsync(buffer.AsMemory(0, count), downloadToken);
                     if (lastRefresh.ElapsedMilliseconds >= 100)
                     {
-                        progress.Value = 100.0 * received / size;
-                        status.Text = $"Downloading… {progress.Value:0}%";
+                        receivedBytes = received;
+                        PublishUpdate();
                         lastRefresh.Restart();
                         await System.Windows.Threading.Dispatcher.Yield(DispatcherPriority.Background);
                     }
                 }
                 await output.FlushAsync(downloadToken);
             }
+            receivedBytes = received;
+            phase = "verifying";
+            PublishUpdate();
             if (received != size || !Convert.ToHexString(hash.GetHashAndReset()).Equals(expectedHash, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("The downloaded installer failed its SHA-256 verification.");
             token.ThrowIfCancellationRequested();
@@ -182,24 +225,13 @@ public partial class MainWindow
             DeleteUpdate(path);
             throw;
         }
-        finally
-        {
-            finished = true;
-            if (dialog.IsLoaded) dialog.Close();
-        }
-    }
-
-    private void CancelPendingUpdate()
-    {
-        if (pendingUpdateInstaller is not { } path) return;
-        pendingUpdateInstaller = null;
-        DeleteUpdate(path);
     }
 
     private void FinishUpdateOnClose(object? sender, EventArgs e)
     {
         updateWindowClosed = true;
         activeUpdate?.Cancel();
+        if (verifiedInstaller is { } staged) DeleteUpdate(staged);
         if (pendingUpdateInstaller is not { } path) return;
         pendingUpdateInstaller = null;
         try

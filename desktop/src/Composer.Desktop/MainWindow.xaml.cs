@@ -64,6 +64,11 @@ public partial class MainWindow : Window
             webView.Settings.AreHostObjectsAllowed = false;
             webView.Settings.AreBrowserAcceleratorKeysEnabled = false;
             webView.Settings.IsStatusBarEnabled = false;
+            webView.Settings.IsZoomControlEnabled = false;
+            webView.Settings.IsPinchZoomEnabled = false;
+            Editor.ZoomFactor = 1;
+            webView.AddWebResourceRequestedFilter(PreferenceSnapshotUrl, CoreWebView2WebResourceContext.XmlHttpRequest);
+            webView.WebResourceRequested += ReadPreferenceSnapshot;
             webView.Settings.IsBuiltInErrorPageEnabled = false;
             webView.Settings.IsNonClientRegionSupportEnabled = true;
 #if !DEBUG
@@ -176,6 +181,7 @@ public partial class MainWindow : Window
                 editorReady = true;
                 discordPresence.Start();
                 SendPresencePreferences();
+                SendDesktopSettings();
                 SendPendingFiles();
                 StartAutomaticUpdateCheck();
                 break;
@@ -198,6 +204,12 @@ public partial class MainWindow : Window
             case "discord-settings":
                 var discordRequest = body.Clone();
                 Dispatcher.InvokeAsync(() => { _ = RunDiscordSettingsAsync(discordRequest); });
+                break;
+            case "editor-preference":
+                SaveEditorPreference(ReadMessageString(body, "key"), ReadMessageString(body, "value"));
+                break;
+            case "project-recovery":
+                SaveRecoveryCopy(body);
                 break;
             case "desktop-settings":
                 var settingsCommand = ReadMessageString(body, "command");
@@ -300,10 +312,16 @@ public partial class MainWindow : Window
             requestingClose = false;
         }
 
+        if (!saved && pendingUpdateInstaller is not null)
+        {
+            KeepUpdateAfterCancelledClose();
+            NotifyEditor("The update is ready. Composer could not confirm your project was saved. Save your work and try installing again.");
+            return;
+        }
+
         if (!saved && MessageBox.Show(this, "Composer couldn't confirm that your changes were saved. Close anyway?",
                 Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
         {
-            CancelPendingUpdate();
             return;
         }
 
@@ -316,5 +334,9 @@ public partial class MainWindow : Window
     private static bool IsEditorAddress(string address) =>
         Uri.TryCreate(address, UriKind.Absolute, out var uri) && LocalWebContent.IsEditor(uri);
 
-    private void Warn(string message) => MessageBox.Show(this, message, Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+    private void Warn(string message)
+    {
+        if (editorReady && Editor.CoreWebView2 is { } view && IsEditorAddress(view.Source)) NotifyEditor(message);
+        else MessageBox.Show(this, message, Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+    }
 }

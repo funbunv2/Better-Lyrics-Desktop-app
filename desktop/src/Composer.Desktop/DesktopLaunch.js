@@ -16,6 +16,45 @@
     if (typeof id === "string") bridge.postMessage({ kind: "desktop-disk", id });
   });
 
+  const keys = new Set(["composer-settings", "composer-theme", "composer-shortcut-bindings"]);
+  let preferences;
+  function readPreferences() {
+    if (preferences) return preferences;
+    const request = new XMLHttpRequest();
+    request.open("GET", "/__desktop/preferences.json", false);
+    request.send();
+    if (request.status !== 200) throw new Error("Could not read Windows preferences");
+    preferences = JSON.parse(request.responseText);
+    return preferences;
+  }
+  window.composerPreferenceStorage = {
+    getItem(key) {
+      if (!keys.has(key)) return null;
+      try {
+        const values = readPreferences();
+        if (typeof values[key] === "string") return values[key];
+        const previous = localStorage.getItem(key);
+        if (previous !== null) this.setItem(key, previous);
+        return previous;
+      } catch { return localStorage.getItem(key); }
+    },
+    setItem(key, value) {
+      if (!keys.has(key)) return;
+      if (preferences) preferences[key] = value;
+      bridge.postMessage({ kind: "editor-preference", key, value });
+    },
+    removeItem(key) {
+      if (!keys.has(key)) return;
+      if (preferences) delete preferences[key];
+      localStorage.removeItem(key);
+      bridge.postMessage({ kind: "editor-preference", key });
+    },
+  };
+
+  let recoveryCopies = false;
+  window.addEventListener("composer-desktop:project-saved", ({ detail }) => {
+    if (recoveryCopies) bridge.postMessage({ kind: "project-recovery", id: detail.id, file: detail.file() });
+  });
   let consumer;
   let presencePreferences = { enabled: false };
 
@@ -102,7 +141,11 @@
     if (kind === "desktop-disk-result") {
       window.dispatchEvent(new CustomEvent("composer-desktop:disk-result", { detail: event.data }));
     }
+    if (kind === "desktop-update" || kind === "desktop-notice") {
+      window.dispatchEvent(new CustomEvent("composer-desktop:" + kind, { detail: event.data }));
+    }
     if (kind === "desktop-settings-state") {
+      recoveryCopies = event.data.recoveryCopies === true;
       window.dispatchEvent(new CustomEvent("composer-desktop:settings-state", { detail: event.data }));
     }
     if (kind === "window-state") {

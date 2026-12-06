@@ -14,7 +14,7 @@ public partial class MainWindow
 
     private sealed record DesktopPreferences(bool AutoUpdates = true, bool RememberWindow = true,
         string ExportFolder = "", double? Left = null, double? Top = null,
-        double? Width = null, double? Height = null, bool Maximized = false);
+        double? Width = null, double? Height = null, bool Maximized = false, bool RecoveryCopies = false);
 
     private DesktopPreferences desktopPreferences = LoadDesktopPreferences();
 
@@ -92,14 +92,20 @@ public partial class MainWindow
     {
         if (id is not { Length: <= 80 } || Editor.CoreWebView2 is not { } webView || !IsEditorAddress(webView.Source)) return;
         long? freeBytes = null;
+        long? totalBytes = null;
         try
         {
             var root = Path.GetPathRoot(DesktopDataFolder);
-            if (!string.IsNullOrEmpty(root)) freeBytes = new DriveInfo(root).AvailableFreeSpace;
+            if (!string.IsNullOrEmpty(root))
+            {
+                var drive = new DriveInfo(root);
+                freeBytes = drive.AvailableFreeSpace;
+                totalBytes = drive.TotalSize;
+            }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
         { Trace.TraceWarning("Could not read disk free space: {0}", error.Message); }
-        webView.PostWebMessageAsJson(JsonSerializer.Serialize(new { kind = "desktop-disk-result", id, freeBytes }));
+        webView.PostWebMessageAsJson(JsonSerializer.Serialize(new { kind = "desktop-disk-result", id, freeBytes, totalBytes }));
     }
 
     private void SendDesktopSettings()
@@ -112,6 +118,7 @@ public partial class MainWindow
             version = version?.ToString(3) ?? "unknown",
             autoUpdates = desktopPreferences.AutoUpdates,
             rememberWindow = desktopPreferences.RememberWindow,
+            recoveryCopies = desktopPreferences.RecoveryCopies,
             dataFolder = DesktopDataFolder,
             exportFolder = desktopPreferences.ExportFolder,
         }));
@@ -124,7 +131,19 @@ public partial class MainWindow
             switch (command)
             {
                 case "read": break;
-                case "updates": _ = CheckForUpdatesAsync(true); break;
+                case "updates": OpenUpdater(); return;
+                case "update-read": PublishUpdate(); return;
+                case "update-download": _ = DownloadSelectedUpdateAsync(); return;
+                case "update-cancel": activeUpdate?.Cancel(); return;
+                case "update-install": InstallSelectedUpdate(); return;
+                case "recoveryCopies":
+                    desktopPreferences = desktopPreferences with { RecoveryCopies = value };
+                    StoreDesktopPreferences();
+                    break;
+                case "recovery-folder":
+                    Directory.CreateDirectory(RecoveryFolder);
+                    using (Process.Start(new ProcessStartInfo(RecoveryFolder) { UseShellExecute = true })) { }
+                    break;
                 case "autoUpdates":
                     desktopPreferences = desktopPreferences with { AutoUpdates = value };
                     StoreDesktopPreferences();
