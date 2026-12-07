@@ -6,7 +6,8 @@
         Title="Better Lyrics Composer" Icon="Composer.ico" Width="1280" Height="820"
         MinWidth="480" MinHeight="360" Background="#1a1a1c">
     <shell:WindowChrome.WindowChrome>
-        <shell:WindowChrome CaptionHeight="0" GlassFrameThickness="0" CornerRadius="20" UseAeroCaptionButtons="False" />
+        <shell:WindowChrome CaptionHeight="0" ResizeBorderThickness="0" GlassFrameThickness="0"
+                            CornerRadius="20" UseAeroCaptionButtons="False" />
     </shell:WindowChrome.WindowChrome>
     <Grid x:Name="ClientArea" UseLayoutRounding="True">
         <wv:WebView2 x:Name="Editor" DefaultBackgroundColor="#1a1a1c" />
