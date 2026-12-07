@@ -2670,7 +2670,7 @@ index f7d99d7..399311a 100644
      try {
        const extensionId = await detectBetterLyrics(queryClient);
 diff --git a/src/views/edit/line-preview-list.tsx b/src/views/edit/line-preview-list.tsx
-index 0785b98..3396b37 100644
+index 0785b98..d675066 100644
 --- a/src/views/edit/line-preview-list.tsx
 +++ b/src/views/edit/line-preview-list.tsx
 @@ -3,7 +3,7 @@ import type { LinkGroup } from "@braccato/insync/group";
@@ -2687,11 +2687,11 @@ index 0785b98..3396b37 100644
    const positions = useMemo(() => instancePositionsByLineId(lines), [lines]);
    const groupsById = useMemo(() => new Map(groups.map((group) => [group.id, group])), [groups]);
 -  const editsSelection = selectedLines.size > 1;
-+  const editsSelection = selectedLines.size > 1 && !singer && !backing;
    const splitCharacter = useSettingsStore((s) => s.splitCharacter);
    const [scrollParent, keepScrollParent] = useScrollParent();
 +  const [singer, setSinger] = useState("");
 +  const [backing, setBacking] = useState(false);
++  const editsSelection = selectedLines.size > 1 && !singer && !backing;
 +  const shown = useMemo(() => parsed.filter(line =>
 +    (!singer || line.agentId === singer) && (!backing || Boolean(line.backgroundText))), [parsed, singer, backing]);
  
