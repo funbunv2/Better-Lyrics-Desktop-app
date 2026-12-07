@@ -75,6 +75,24 @@ internal static class WindowsInstaller
     private static extern uint MsiConfigureProductExW(string product, int level, int state, string properties);
 
     [DllImport("msi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint MsiOpenDatabaseW(string package, IntPtr mode, out uint database);
+
+    [DllImport("msi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint MsiDatabaseOpenViewW(uint database, string sql, out uint view);
+
+    [DllImport("msi.dll", ExactSpelling = true)]
+    private static extern uint MsiViewExecute(uint view, uint record);
+
+    [DllImport("msi.dll", ExactSpelling = true)]
+    private static extern uint MsiViewFetch(uint view, out uint record);
+
+    [DllImport("msi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint MsiRecordGetStringW(uint record, uint field, StringBuilder value, ref uint length);
+
+    [DllImport("msi.dll", ExactSpelling = true)]
+    private static extern uint MsiCloseHandle(uint handle);
+
+    [DllImport("msi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern uint MsiEnableLogW(uint mode, string path, uint attributes);
 
     public static uint Install(string package, string directory, string log, Action<double?> report, bool? desktopShortcut = null)
@@ -85,11 +103,43 @@ internal static class WindowsInstaller
         return Run(log, report, () => MsiInstallProductW(package, properties));
     }
 
-    public static uint Maintain(bool remove, string log, Action<double?> report)
+    public static uint Repair(string package, string log, Action<double?> report)
     {
         var product = FindInstalledProduct();
-        return Run(log, report, () => MsiConfigureProductExW(product, 0, remove ? ProductAbsent : ProductInstalled,
-            remove ? OperationProperties : OperationProperties + " REINSTALL=ALL REINSTALLMODE=omus"));
+        // A matching full MSI can replace missing files even when Windows lost the original install source.
+        if (string.Equals(product, ReadPackageProductCode(package), StringComparison.OrdinalIgnoreCase))
+            return Run(log, report, () => MsiInstallProductW(package, OperationProperties + " REINSTALL=ALL REINSTALLMODE=vomus"));
+        return Run(log, report, () => MsiConfigureProductExW(product, 0, ProductInstalled,
+            OperationProperties + " REINSTALL=ALL REINSTALLMODE=omus"));
+    }
+
+    public static uint Uninstall(string log, Action<double?> report)
+    {
+        var product = FindInstalledProduct();
+        return Run(log, report, () => MsiConfigureProductExW(product, 0, ProductAbsent, OperationProperties));
+    }
+
+    private static string ReadPackageProductCode(string package)
+    {
+        uint database = 0, view = 0, record = 0;
+        try
+        {
+            if (MsiOpenDatabaseW(package, IntPtr.Zero, out database) != 0 ||
+                MsiDatabaseOpenViewW(database, "SELECT `Value` FROM `Property` WHERE `Property` = 'ProductCode'", out view) != 0 ||
+                MsiViewExecute(view, 0) != 0 || MsiViewFetch(view, out record) != 0)
+                throw new InvalidOperationException("Windows Installer couldn't read the bundled package identity.");
+            var code = new StringBuilder(39);
+            uint size = (uint)code.Capacity;
+            if (MsiRecordGetStringW(record, 1, code, ref size) != 0 || !Guid.TryParseExact(code.ToString(), "B", out _))
+                throw new InvalidOperationException("The bundled package has an invalid product identity.");
+            return code.ToString();
+        }
+        finally
+        {
+            if (record != 0) MsiCloseHandle(record);
+            if (view != 0) MsiCloseHandle(view);
+            if (database != 0) MsiCloseHandle(database);
+        }
     }
 
     private static string FindInstalledProduct()

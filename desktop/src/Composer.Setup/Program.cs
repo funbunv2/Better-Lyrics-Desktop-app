@@ -450,17 +450,18 @@ internal sealed class SetupWindow : Window
             void Report(double? value) => Dispatcher.BeginInvoke(new Action(() => ShowProgress(value)));
             uint result;
             Directory.CreateDirectory(staging);
-            if (action == SetupAction.Install)
+            if (action == SetupAction.Uninstall)
+            {
+                result = await Task.Run(() => WindowsInstaller.Uninstall(log, Report));
+            }
+            else
             {
                 await Task.Run(() => ExtractPackageAsync(package));
                 detail.Text = destination;
                 using var locked = new FileStream(package, FileMode.Open, FileAccess.Read, FileShare.Read);
-                result = await Task.Run(() => WindowsInstaller.Install(package, destination!, log, Report, shortcut));
-            }
-            else
-            {
-                var remove = action == SetupAction.Uninstall;
-                result = await Task.Run(() => WindowsInstaller.Maintain(remove, log, Report));
+                result = await Task.Run(() => action == SetupAction.Repair
+                    ? WindowsInstaller.Repair(package, log, Report)
+                    : WindowsInstaller.Install(package, destination!, log, Report, shortcut));
             }
 
             if (result != 0 && result != 3010 && result != 1641)
@@ -522,6 +523,7 @@ internal sealed class SetupWindow : Window
     private static string InstallerError(uint code) => code switch
     {
         1602 => "The installation was canceled. You can retry when ready.",
+        1612 or 1706 => "Windows cannot find the original installation files. To repair this version, open its matching Composer Setup.",
         1618 => "Another installation is running. Wait for it to finish, then retry.",
         1638 => "This installer cannot replace the installed version. Use a newer Composer installer.",
         1603 => "Windows could not finish installing Composer. Check the install log for details.",
