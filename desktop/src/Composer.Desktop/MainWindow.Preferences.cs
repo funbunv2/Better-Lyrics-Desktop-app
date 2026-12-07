@@ -8,9 +8,23 @@ namespace Composer.Desktop;
 public partial class MainWindow
 {
     private const string PreferenceSnapshotUrl = "http://localhost:4173/__desktop/preferences.json";
-    private static readonly string[] PreferenceKeys = ["composer-settings", "composer-theme", "composer-shortcut-bindings"];
+    private static readonly string[] PreferenceKeys = ["composer-settings", "composer-theme", "composer-shortcut-bindings",
+        "composer-project-organization"];
     private static string PreferenceFolder => Path.Combine(DesktopDataFolder, "Preferences");
     private static string RecoveryFolder => Path.Combine(DesktopDataFolder, "Recovery");
+
+    private void ApplyDesktopPalette(JsonElement message, bool persist)
+    {
+        if (!message.TryGetProperty("colors", out var colors) || colors.ValueKind != JsonValueKind.Array
+            || colors.GetArrayLength() != 5) return;
+        var palette = colors.EnumerateArray().Select(color => color.ValueKind == JsonValueKind.String ? color.GetString() ?? "" : "").ToArray();
+        if (palette.Any(color => !System.Text.RegularExpressions.Regex.IsMatch(color, "^#[0-9a-fA-F]{6}$"))) return;
+        updaterColors = palette;
+        if (!persist) return;
+        try { WriteAtomically(PreferenceFolder, "desktop-palette.json", JsonSerializer.Serialize(palette)); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        { System.Diagnostics.Trace.TraceWarning("Could not save the installer palette: {0}", error.Message); }
+    }
 
     private void ReadPreferenceSnapshot(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
     {

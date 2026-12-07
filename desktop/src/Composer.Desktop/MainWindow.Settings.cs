@@ -14,7 +14,8 @@ public partial class MainWindow
 
     private sealed record DesktopPreferences(bool AutoUpdates = true, bool RememberWindow = true,
         string ExportFolder = "", double? Left = null, double? Top = null,
-        double? Width = null, double? Height = null, bool Maximized = false, bool RecoveryCopies = false);
+        double? Width = null, double? Height = null, bool Maximized = false, bool RecoveryCopies = false,
+        bool BetaUpdates = false, bool MinimizeToTray = false);
 
     private DesktopPreferences desktopPreferences = LoadDesktopPreferences();
 
@@ -117,6 +118,8 @@ public partial class MainWindow
             kind = "desktop-settings-state",
             version = version?.ToString(3) ?? "unknown",
             autoUpdates = desktopPreferences.AutoUpdates,
+            betaUpdates = desktopPreferences.BetaUpdates,
+            minimizeToTray = desktopPreferences.MinimizeToTray,
             rememberWindow = desktopPreferences.RememberWindow,
             recoveryCopies = desktopPreferences.RecoveryCopies,
             dataFolder = DesktopDataFolder,
@@ -136,6 +139,18 @@ public partial class MainWindow
                 case "update-download": _ = DownloadSelectedUpdateAsync(); return;
                 case "update-cancel": activeUpdate?.Cancel(); return;
                 case "update-install": InstallSelectedUpdate(); return;
+                case "betaUpdates":
+                    if (desktopPreferences.BetaUpdates != value && ChangeUpdateChannel())
+                    {
+                        desktopPreferences = desktopPreferences with { BetaUpdates = value };
+                        StoreDesktopPreferences();
+                        PublishUpdate();
+                    }
+                    break;
+                case "minimizeToTray":
+                    desktopPreferences = desktopPreferences with { MinimizeToTray = value };
+                    StoreDesktopPreferences();
+                    break;
                 case "recoveryCopies":
                     desktopPreferences = desktopPreferences with { RecoveryCopies = value };
                     StoreDesktopPreferences();

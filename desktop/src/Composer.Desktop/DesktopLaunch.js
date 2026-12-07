@@ -2,23 +2,38 @@
   const bridge = window.chrome?.webview;
   if (window !== window.top || location.origin !== "http://localhost:4173" || !bridge) return;
 
+  const paletteKeys = ["bg-dark", "bg", "text", "accent", "on-accent"];
+  let previousPalette = "";
+  function readPalette() {
+    const styles = getComputedStyle(document.documentElement);
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return;
+    return paletteKeys.map(name => {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = "#000000";
+      ctx.fillStyle = styles.getPropertyValue("--color-composer-" + name).trim();
+      ctx.fillRect(0, 0, 1, 1);
+      return "#" + Array.from(ctx.getImageData(0, 0, 1, 1).data.slice(0, 3), n => n.toString(16).padStart(2, "0")).join("");
+    });
+  }
+  window.addEventListener("DOMContentLoaded", () => {
+    const sendPalette = () => {
+      const colors = readPalette();
+      if (!colors || colors.join() === previousPalette) return;
+      previousPalette = colors.join();
+      bridge.postMessage({ kind: "desktop-palette", colors });
+    };
+    new MutationObserver(sendPalette).observe(document.documentElement,
+      { attributes: true, attributeFilter: ["style", "data-scheme"] });
+    sendPalette();
+  }, { once: true });
+
   window.addEventListener("composer-desktop:settings-command", (event) => {
     const { command, value } = event.detail ?? {};
     if (typeof command !== "string") return;
-    let colors;
-    if (command === "update-install") {
-      const styles = getComputedStyle(document.documentElement);
-      const canvas = document.createElement("canvas");
-      canvas.width = canvas.height = 1;
-      const ctx = canvas.getContext("2d", { willReadFrequently: true });
-      if (ctx) colors = ["bg-dark", "bg", "text", "accent", "on-accent"].map(name => {
-        ctx.clearRect(0, 0, 1, 1);
-        ctx.fillStyle = "#000000";
-        ctx.fillStyle = styles.getPropertyValue("--color-composer-" + name).trim();
-        ctx.fillRect(0, 0, 1, 1);
-        return "#" + Array.from(ctx.getImageData(0, 0, 1, 1).data.slice(0, 3), n => n.toString(16).padStart(2, "0")).join("");
-      });
-    }
+    const colors = command === "update-install" ? readPalette() : undefined;
     bridge.postMessage({ kind: "desktop-settings", command, value, colors });
   });
 
@@ -30,8 +45,11 @@
     const { id } = event.detail ?? {};
     if (typeof id === "string") bridge.postMessage({ kind: "desktop-disk", id });
   });
+  window.addEventListener("composer-desktop:separation-status", ({ detail }) => {
+    bridge.postMessage({ kind: "separation-status", busy: detail.busy, percent: detail.percent });
+  });
 
-  const keys = new Set(["composer-settings", "composer-theme", "composer-shortcut-bindings"]);
+  const keys = new Set(["composer-settings", "composer-theme", "composer-shortcut-bindings", "composer-project-organization"]);
   let preferences;
   function readPreferences() {
     if (preferences) return preferences;
@@ -156,6 +174,7 @@
     if (kind === "desktop-disk-result") {
       window.dispatchEvent(new CustomEvent("composer-desktop:disk-result", { detail: event.data }));
     }
+    if (kind === "cancel-separation") window.dispatchEvent(new Event("composer-desktop:cancel-separation"));
     if (kind === "desktop-update" || kind === "desktop-notice") {
       window.dispatchEvent(new CustomEvent("composer-desktop:" + kind, { detail: event.data }));
     }

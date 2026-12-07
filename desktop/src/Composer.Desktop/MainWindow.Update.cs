@@ -16,7 +16,8 @@ public partial class MainWindow
     private static readonly HttpClient UpdateHttp = CreateUpdateClient();
     private bool automaticUpdateChecked;
     private string[] updaterColors = ["#1a1a1c", "#28292c", "#ffffff", "#818cf8", "#ffffff"];
-    private sealed record ReleaseAsset(Version Version, string Url, string Name, long Size, string Hash);
+    private sealed record ReleaseAsset(Version Version, string Url, string Name, long Size, string Hash,
+        bool Beta, string Notes);
     private ReleaseAsset? availableRelease;
     private string? verifiedInstaller;
     private string phase = "idle";
@@ -39,6 +40,8 @@ public partial class MainWindow
         {
             kind = "desktop-update", phase, open, error = updateError, receivedBytes,
             installed = InstalledVersion.ToString(3), latest = availableRelease?.Version.ToString(),
+            beta = availableRelease?.Beta ?? false, betaChannel = desktopPreferences.BetaUpdates,
+            notes = availableRelease?.Notes,
             totalBytes = availableRelease?.Size ?? 0,
         }));
     }
@@ -53,6 +56,22 @@ public partial class MainWindow
     private bool updateWindowClosed;
     private string? pendingUpdateInstaller;
     private CancellationTokenSource? activeUpdate;
+
+    private bool ChangeUpdateChannel()
+    {
+        if (activeUpdate is not null || phase == "installing")
+        {
+            NotifyEditor("Finish or cancel the current update before changing channels.");
+            return false;
+        }
+        if (verifiedInstaller is { } staged) DeleteUpdate(staged);
+        verifiedInstaller = null;
+        availableRelease = null;
+        receivedBytes = 0;
+        updateError = null;
+        phase = "idle";
+        return true;
+    }
 
     private static HttpClient CreateUpdateClient()
     {
@@ -82,8 +101,10 @@ public partial class MainWindow
         try
         {
             var installed = InstalledVersion;
+            var betaChannel = desktopPreferences.BetaUpdates;
+            var endpoint = betaChannel ? "releases?per_page=30" : "releases/latest";
             using var response = await UpdateHttp.GetAsync(
-                $"https://api.github.com/repos/{UpdateRepository}/releases/latest", cancellation.Token);
+                $"https://api.github.com/repos/{UpdateRepository}/{endpoint}", cancellation.Token);
             if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
             {
                 phase = "current";
@@ -91,21 +112,21 @@ public partial class MainWindow
             }
             response.EnsureSuccessStatusCode();
             using var release = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellation.Token));
-            var root = release.RootElement;
-            var tag = root.GetProperty("tag_name").GetString() ?? "";
-            if (root.GetProperty("draft").GetBoolean() || root.GetProperty("prerelease").GetBoolean()
-                || !Regex.IsMatch(tag, @"^v\d+\.\d+\.\d+$")
-                || !Version.TryParse(tag[1..], out var latest))
-                throw new InvalidDataException("The latest release has an unsupported version.");
             var current = new Version(installed.Major, installed.Minor, Math.Max(0, installed.Build));
-            if (latest <= current)
+            var candidates = betaChannel ? release.RootElement.EnumerateArray().ToArray() : new[] { release.RootElement };
+            var selected = candidates.Select(ReadUpdateVersion)
+                .Where(candidate => candidate.Version is not null && (!candidate.Beta || betaChannel))
+                .OrderByDescending(candidate => candidate.Version).ThenBy(candidate => candidate.Beta)
+                .FirstOrDefault();
+            if (selected.Version is not { } latest || latest <= current)
             {
                 phase = "current";
                 return;
             }
 
+            var root = selected.Release;
             var name = $"BetterLyricsComposer-{latest}-win-x64.msi";
-            var expectedUrl = $"https://github.com/{UpdateRepository}/releases/download/{tag}/{name}";
+            var expectedUrl = $"https://github.com/{UpdateRepository}/releases/download/{selected.Tag}/{name}";
             var assets = root.GetProperty("assets").EnumerateArray().Where(a =>
                 a.GetProperty("name").GetString() == name).ToArray();
             if (assets.Length != 1) throw new InvalidDataException("The release does not contain a unique Windows installer.");
@@ -116,12 +137,24 @@ public partial class MainWindow
                 || digest is null || !Regex.IsMatch(digest, @"^sha256:[0-9a-fA-F]{64}$")
                 || size <= 0 || size > MaximumInstallerBytes)
                 throw new InvalidDataException("The release installer could not be verified.");
-            availableRelease = new(latest, expectedUrl, name, size, digest[7..]);
+            var notes = ReadMessageString(root, "body")?.Trim() ?? "";
+            availableRelease = new(latest, expectedUrl, name, size, digest[7..], selected.Beta,
+                notes.Length > 8000 ? notes[..8000] : notes);
             phase = "available";
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { phase = "idle"; }
         catch (Exception error) when (IsUpdateError(error)) { SetUpdateError(error); }
         finally { activeUpdate = null; PublishUpdate(); }
+    }
+
+    private static (JsonElement Release, string Tag, Version? Version, bool Beta) ReadUpdateVersion(JsonElement release)
+    {
+        var tag = ReadMessageString(release, "tag_name") ?? "";
+        var beta = release.GetProperty("prerelease").GetBoolean();
+        var match = Regex.Match(tag, beta ? @"^v(\d+\.\d+\.\d+)-beta$" : @"^v(\d+\.\d+\.\d+)$");
+        if (release.GetProperty("draft").GetBoolean() || !match.Success
+            || !Version.TryParse(match.Groups[1].Value, out var version)) return (release, tag, null, beta);
+        return (release, tag, version, beta);
     }
 
     private static bool IsUpdateError(Exception error) => error is HttpRequestException or IOException or InvalidDataException

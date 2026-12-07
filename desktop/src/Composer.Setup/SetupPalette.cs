@@ -12,7 +12,16 @@ internal sealed record SetupPalette(string Background, string Surface, string Te
         var tokens = new Dictionary<string, string> { ["bg-dark"] = "#1a1a1c", ["bg"] = "#28292c", ["text"] = "#ffffff", ["accent"] = "#818cf8" };
         try
         {
-            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Better Lyrics Composer", "Preferences", "composer-theme.json");
+            var preferences = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Better Lyrics Composer", "Preferences");
+            var resolved = Path.Combine(preferences, "desktop-palette.json");
+            if (File.Exists(resolved) && new FileInfo(resolved).Length < 256)
+            {
+                var values = JsonSerializer.Deserialize<string[]>(File.ReadAllText(resolved));
+                if (values is { Length: 5 } && values.All(value => value is not null &&
+                    System.Text.RegularExpressions.Regex.IsMatch(value, "^#[0-9a-fA-F]{6}$")))
+                    return FromTokens(values[0], values[1], values[2], values[3], values[4]);
+            }
+            var path = Path.Combine(preferences, "composer-theme.json");
             if (File.Exists(path) && new FileInfo(path).Length < 1024 * 1024)
             {
                 using var state = JsonDocument.Parse(File.ReadAllText(path));
@@ -34,10 +43,13 @@ internal sealed record SetupPalette(string Background, string Surface, string Te
         }
         catch { /* A missing or older preference uses the default Composer theme. */ }
         string bg = tokens["bg-dark"], surface = tokens["bg"], text = tokens["text"], accent = tokens["accent"];
-        return new(bg, surface, text, Mix(surface, text, .55), accent,
-            tokens.GetValueOrDefault("on-accent", Luminance(accent) > .31 ? "#15161a" : "#ffffff"),
-            Mix(surface, text, .13), Mix(bg, surface, .45));
+        return FromTokens(bg, surface, text, accent,
+            tokens.GetValueOrDefault("on-accent", Luminance(accent) > .31 ? "#15161a" : "#ffffff"));
     }
+
+    private static SetupPalette FromTokens(string bg, string surface, string text, string accent, string onAccent) =>
+        new(bg, surface, text, Mix(surface, text, .55), accent, onAccent,
+            Mix(surface, text, .13), Mix(bg, surface, .45));
 
     private static string Mix(string a, string b, double t)
     {

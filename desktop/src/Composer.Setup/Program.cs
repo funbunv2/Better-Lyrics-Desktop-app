@@ -405,12 +405,13 @@ internal sealed class SetupWindow : Window
                 if (!Convert.ToHexString(SHA256.HashData(verified)).Equals(expected, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("The embedded installer failed verification.");
             });
-            detail.Text = "Installing to " + destination;
+            heading.Text = existingFolder is null ? "Installing Composer" : "Updating Composer";
+            detail.Text = (existingFolder is null ? "Installing to " : "Updating the installation in ") + destination;
             using var locked = new FileStream(package, FileMode.Open, FileAccess.Read, FileShare.Read);
             var result = await Task.Run(() => WindowsInstaller.Install(package, destination!, log,
                 n => Dispatcher.BeginInvoke(new Action(() => ShowProgress(n))), shortcut));
             if (result != 0 && result != 3010 && result != 1641)
-                throw new InvalidOperationException($"Windows Installer returned error {result}." + (result == 1618 ? " Another installation is running." : ""));
+                throw new InvalidOperationException(InstallerError(result));
             installed = true;
             ShowProgress(100);
             progressText.Text = "Installation complete";
@@ -449,4 +450,13 @@ internal sealed class SetupWindow : Window
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }
     }
+
+    private static string InstallerError(uint code) => code switch
+    {
+        1602 => "The installation was canceled. You can retry when ready.",
+        1618 => "Another installation is running. Wait for it to finish, then retry.",
+        1638 => "This installer cannot replace the installed version. Use a newer Composer installer.",
+        1603 => "Windows could not finish installing Composer. Check the install log for details.",
+        _ => $"Windows Installer returned error {code}. Check the install log for details.",
+    };
 }

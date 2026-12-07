@@ -28,6 +28,7 @@ public partial class MainWindow : Window
         {
             FitEditorToWorkArea();
             SendWindowState();
+            MinimizeToTray();
         };
         LocationChanged += (_, _) => FitEditorToWorkArea();
         DpiChanged += (_, _) => FitEditorToWorkArea();
@@ -37,6 +38,7 @@ public partial class MainWindow : Window
         Closed += SaveDesktopWindow;
         Closed += DisposeEditor;
         Closed += FinishUpdateOnClose;
+        Closed += DisposeDesktopWindows;
     }
 
     private async void InitializeEditor(object sender, RoutedEventArgs e)
@@ -130,6 +132,7 @@ public partial class MainWindow : Window
     {
         if (activate)
         {
+            if (!IsVisible) RestoreFromTray();
             if (WindowState == WindowState.Minimized)
                 WindowState = WindowState.Normal;
             Activate();
@@ -193,6 +196,11 @@ public partial class MainWindow : Window
             case "window-controls-ready":
                 SendWindowState();
                 break;
+            case "separation-status":
+                separationBusy = body.TryGetProperty("busy", out var busy) && busy.ValueKind == JsonValueKind.True;
+                separationPercent = ReadMessageCount(body, "percent");
+                UpdateTrayStatus();
+                break;
             case "window-command":
                 var command = ReadMessageString(body, "command");
                 Dispatcher.InvokeAsync(() => RunWindowCommand(command));
@@ -211,15 +219,12 @@ public partial class MainWindow : Window
             case "project-recovery":
                 SaveRecoveryCopy(body);
                 break;
+            case "desktop-palette":
+                ApplyDesktopPalette(body, persist: true);
+                break;
             case "desktop-settings":
                 var settingsCommand = ReadMessageString(body, "command");
-                if (settingsCommand == "update-install" && body.TryGetProperty("colors", out var colors)
-                    && colors.ValueKind == JsonValueKind.Array)
-                {
-                    var values = colors.EnumerateArray().Select(color => color.ValueKind == JsonValueKind.String ? color.GetString() ?? "" : "").ToArray();
-                    if (values.Length == 5 && values.All(color => System.Text.RegularExpressions.Regex.IsMatch(color, "^#[0-9a-fA-F]{6}$")))
-                        updaterColors = values;
-                }
+                if (settingsCommand == "update-install") ApplyDesktopPalette(body, persist: false);
                 var settingsValue = body.TryGetProperty("value", out var toggle) && toggle.ValueKind == JsonValueKind.True;
                 Dispatcher.InvokeAsync(() => RunDesktopSettingsCommand(settingsCommand, settingsValue));
                 break;
@@ -254,6 +259,11 @@ public partial class MainWindow : Window
     {
         e.Handled = true;
         if (!e.IsUserInitiated) return;
+        if (IsLyricsPopoutAddress(e.Uri) && e.Name == "composer-lyrics-preview")
+        {
+            _ = OpenLyricsPopoutAsync(e);
+            return;
+        }
         if (IsEditorAddress(e.Uri)) Editor.CoreWebView2.Navigate(e.Uri);
         else OpenExternal(e.Uri);
     }
