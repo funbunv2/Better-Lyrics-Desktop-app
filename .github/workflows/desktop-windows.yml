@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      publish_beta:
+        description: Publish the build as a GitHub beta release
+        type: boolean
+        default: false
 
 # Keep version selection, build and publishing in the same serialized workflow.
 concurrency:
@@ -98,7 +103,11 @@ jobs:
           if-no-files-found: error
 
   prerelease:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' && (
+        (github.event_name == 'push' && !contains(github.event.head_commit.message, '[snapshot]')) ||
+        (github.event_name == 'workflow_dispatch' && inputs.publish_beta == true)
+      )
     needs: build
     runs-on: ubuntu-latest
     permissions:

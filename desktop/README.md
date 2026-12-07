@@ -10,6 +10,8 @@ Download the MSI from [GitHub Releases](https://github.com/funbunv2/Better-Lyric
 
 Windows needs the [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download). Microsoft offers the **Evergreen Standalone Installer** for offline installation. The MSI includes the .NET desktop and web hosting runtimes.
 
+The standalone **Setup.exe** installs from its bundled, verified MSI. When Composer is already installed, Setup offers **Update**, **Repair**, or **Uninstall**. Repair and uninstall use the installed Windows Installer registration and keep projects and preferences in your Windows profile. New installations through Setup default to `%LOCALAPPDATA%\Programs\Better Lyrics Composer`. Updates keep the existing installation folder.
+
 ## Discord Rich Presence
 
 With Discord desktop open, Discord shows **Playing Better Lyrics Composer** and the elapsed session time. Composer shares the current song title and available artwork by default. Open **Settings → Discord** to control sharing and choose the extra line. It can show the current activity, lyric line count, sync progress, activity and progress, artist, or album name. It can also be hidden.
@@ -39,7 +41,7 @@ Composer checks GitHub Releases once at startup after the editor is ready. To ch
 
 ## Automatic Windows builds
 
-The Desktop Windows workflow runs on pushes to `main`, and can also be started manually from `main` in the repository's Actions tab. Each successful build publishes a new stable GitHub release with a Windows MSI and matching Composer source ZIP. Failed builds do not publish releases. Installers can also be downloaded from the completed run's Artifacts section.
+The **Desktop Windows Beta** workflow packages the setup wizard, MSI, and matching Composer source ZIP. Successful pushes to `main` normally publish a beta release. A commit message containing `[snapshot]` builds the packages without publishing them. To build a snapshot manually, run the workflow from `main` with **Publish the build as a GitHub beta release** unchecked. Download snapshot installers from the completed run's **Artifacts** section.
 
 The workflow automatically selects the next patch version above existing version tags, using the version in `src/Composer.Desktop/Composer.Desktop.csproj` as a minimum. For example, `v1.0.0` is followed by `v1.0.1`, then `v1.0.2`. To start a new minor or major version, raise the project version before pushing. No manual tag is required. GitHub serializes release workflows; if several pushes arrive while a build is running, it may replace an older queued run with the newest one. Existing releases and tags are never overwritten.
 

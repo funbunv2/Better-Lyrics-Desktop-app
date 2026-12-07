@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Composer.Updater;
 
@@ -46,6 +47,12 @@ internal sealed class InstallerProgress
 
 internal static class WindowsInstaller
 {
+    private const string ComposerUpgradeCode = "{6EFE006B-BDBE-4C23-A9B0-AD40ABF75658}";
+    private const int ProductInstalled = 5;
+    private const int ProductAbsent = 2;
+    private const uint NoMoreProducts = 259;
+    private const string OperationProperties = "REBOOT=ReallySuppress MSIRESTARTMANAGERCONTROL=Disable";
+
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     private delegate int RecordHandler(IntPtr context, uint type, uint record);
 
@@ -59,9 +66,51 @@ internal static class WindowsInstaller
     private static extern uint MsiInstallProductW(string package, string properties);
 
     [DllImport("msi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint MsiEnumRelatedProductsW(string upgradeCode, uint reserved, uint index, StringBuilder product);
+
+    [DllImport("msi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int MsiQueryProductStateW(string product);
+
+    [DllImport("msi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint MsiConfigureProductExW(string product, int level, int state, string properties);
+
+    [DllImport("msi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern uint MsiEnableLogW(uint mode, string path, uint attributes);
 
     public static uint Install(string package, string directory, string log, Action<double?> report, bool? desktopShortcut = null)
+    {
+        var properties = OperationProperties + " INSTALLFOLDER=\"" + directory.TrimEnd('\\') + "\"";
+        if (desktopShortcut is bool shortcut)
+            properties += shortcut ? " ADDLOCAL=Composer,DesktopShortcut" : " ADDLOCAL=Composer";
+        return Run(log, report, () => MsiInstallProductW(package, properties));
+    }
+
+    public static uint Maintain(bool remove, string log, Action<double?> report)
+    {
+        var product = FindInstalledProduct();
+        return Run(log, report, () => MsiConfigureProductExW(product, 0, remove ? ProductAbsent : ProductInstalled,
+            remove ? OperationProperties : OperationProperties + " REINSTALL=ALL REINSTALLMODE=omus"));
+    }
+
+    private static string FindInstalledProduct()
+    {
+        string? installed = null;
+        var productCode = new StringBuilder(39);
+        for (uint index = 0; ; index++)
+        {
+            productCode.Clear();
+            var result = MsiEnumRelatedProductsW(ComposerUpgradeCode, 0, index, productCode);
+            if (result == NoMoreProducts) break;
+            if (result != 0) throw new InvalidOperationException($"Windows Installer couldn't find Composer (error {result}).");
+            var candidate = productCode.ToString();
+            if (MsiQueryProductStateW(candidate) != ProductInstalled) continue;
+            if (installed is not null) throw new InvalidOperationException("Multiple Composer installations were found. Choose the intended one in Windows Installed apps.");
+            installed = candidate;
+        }
+        return installed ?? throw new InvalidOperationException("Windows Installer couldn't find a Composer installation for this account.");
+    }
+
+    private static uint Run(string log, Action<double?> report, Func<uint> execute)
     {
         var progress = new InstallerProgress();
         var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -85,13 +134,7 @@ internal static class WindowsInstaller
             MsiEnableLogW(0x3fff, log, 0);
             var registered = MsiSetExternalUIRecord(handler, 0x100 | 0x200 | 0x400, IntPtr.Zero, out _);
             if (registered != 0) return registered;
-            try
-            {
-                var properties = "REBOOT=ReallySuppress MSIRESTARTMANAGERCONTROL=Disable INSTALLFOLDER=\"" + directory.TrimEnd('\\') + "\"";
-                if (desktopShortcut is bool shortcut)
-                    properties += shortcut ? " ADDLOCAL=Composer,DesktopShortcut" : " ADDLOCAL=Composer";
-                return MsiInstallProductW(package, properties);
-            }
+            try { return execute(); }
             finally { MsiSetExternalUIRecord(null, 0, IntPtr.Zero, out _); GC.KeepAlive(handler); }
         }
         finally { MsiSetInternalUI(oldLevel, IntPtr.Zero); }

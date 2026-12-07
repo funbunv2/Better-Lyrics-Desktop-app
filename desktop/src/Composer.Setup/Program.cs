@@ -28,6 +28,8 @@ internal static class Program
 
 internal sealed class SetupWindow : Window
 {
+    private enum SetupAction { Install, Repair, Uninstall }
+
     private static readonly SetupPalette Palette = SetupPalette.Load();
     private static readonly Brush Bg = Paint(Palette.Background), Surface = Paint(Palette.Surface),
         Ink = Paint(Palette.Text), Muted = Paint(Palette.Muted), Accent = Paint(Palette.Accent), OnAccent = Paint(Palette.OnAccent);
@@ -36,7 +38,8 @@ internal sealed class SetupWindow : Window
     private readonly Border stageCard;
     private readonly TextBlock stageLabel;
     private int page;
-    private static readonly string DefaultFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Better Lyrics Composer");
+    private static readonly string LocalAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    private static readonly string DefaultFolder = Path.Combine(LocalAppData, "Programs", "Better Lyrics Composer");
     private const string Executable = "BetterLyricsComposer.exe";
     private readonly string? existingFolder = FindExistingFolder();
     private readonly string version = (Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 0, 0)).ToString(3);
@@ -45,9 +48,26 @@ internal sealed class SetupWindow : Window
     private readonly CheckBox desktopShortcut, launch;
     private readonly Button browse, primary, cancel, close;
     private readonly StackPanel options, progressPanel;
+    private readonly StackPanel installOptions;
+    private readonly TextBlock maintenanceHint;
     private readonly ProgressBar progress;
     private bool busy, installed;
     private string? destination;
+    private SetupAction action;
+
+    private string ActionLabel => action switch
+    {
+        SetupAction.Repair => "Repair",
+        SetupAction.Uninstall => "Uninstall",
+        _ => existingFolder is null ? "Install" : "Update",
+    };
+
+    private string WorkingLabel => action switch
+    {
+        SetupAction.Repair => "Repairing",
+        SetupAction.Uninstall => "Uninstalling",
+        _ => existingFolder is null ? "Installing" : "Updating",
+    };
 
     public SetupWindow()
     {
@@ -100,17 +120,24 @@ internal sealed class SetupWindow : Window
         var mark = new Image { Source = Icon, Width = 56, Height = 56, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 12) };
         RenderOptions.SetBitmapScalingMode(mark, BitmapScalingMode.HighQuality);
         layout.Children.Add(mark);
-        heading = Text(existingFolder is null ? "Install Composer" : "Update Composer", 25, Ink);
+        heading = Text(existingFolder is null ? "Install Composer" : "Manage Composer", 25, Ink);
         heading.FontWeight = FontWeights.SemiBold;
         layout.Children.Add(heading);
         subtitle = Text("Better Lyrics Composer · " + version, 13, Muted);
         subtitle.Margin = new Thickness(0, 6, 0, 20);
         layout.Children.Add(subtitle);
         welcome = new StackPanel();
-        welcome.Children.Add(Text(existingFolder is null ? "Set up Better Lyrics Composer on your PC." : "Update your existing Composer installation. Your projects and preferences will stay intact.", 15, Ink));
-        var welcomeHint = Text("Choose your installation options on the next page.", 13, Muted);
-        welcomeHint.Margin = new Thickness(0, 10, 0, 0);
-        welcome.Children.Add(welcomeHint);
+        if (existingFolder is null)
+        {
+            welcome.Children.Add(Text("Choose where to install Composer and how to open it.", 15, Ink));
+        }
+        else
+        {
+            welcome.Children.Add(Text("Choose what you want to do with your installation.", 15, Muted));
+            AddAction(SetupAction.Install, "Update Composer", "Install the version included with this setup.");
+            AddAction(SetupAction.Repair, "Repair Composer", "Restore missing or damaged app files.");
+            AddAction(SetupAction.Uninstall, "Uninstall Composer", "Remove the app and its shortcuts. Keep your projects and preferences.");
+        }
         layout.Children.Add(welcome);
 
         var card = new Border { Background = Surface, BorderBrush = Edge, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Padding = new Thickness(16) };
@@ -121,7 +148,9 @@ internal sealed class SetupWindow : Window
         card.Child = body;
         options = new StackPanel();
         body.Children.Add(options);
-        options.Children.Add(Text("Installation folder", 14, Ink));
+        installOptions = new StackPanel();
+        options.Children.Add(installOptions);
+        installOptions.Children.Add(Text("Installation folder", 14, Ink));
         var pathRow = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 8, 0, 7) };
         browse = MakeButton("Browse…", Browse, false);
         DockPanel.SetDock(browse, Dock.Right);
@@ -132,14 +161,16 @@ internal sealed class SetupWindow : Window
         folder.Template = FieldTemplate();
         System.Windows.Automation.AutomationProperties.SetName(folder, "Installation folder");
         pathRow.Children.Add(folder);
-        options.Children.Add(pathRow);
+        installOptions.Children.Add(pathRow);
         var hint = Text(existingFolder is null ? "Choose a local folder for the app. Projects and settings stay in your user profile."
             : "Your existing installation folder will be kept. Projects and settings will not be moved.", 12, Muted);
         hint.Margin = new Thickness(0, 0, 0, 17);
-        options.Children.Add(hint);
+        installOptions.Children.Add(hint);
         if (existingFolder is not null) { folder.IsReadOnly = true; browse.IsEnabled = false; }
         desktopShortcut = Check("Create a desktop shortcut", File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Better Lyrics Composer.lnk")));
-        options.Children.Add(desktopShortcut);
+        installOptions.Children.Add(desktopShortcut);
+        maintenanceHint = Text("", 14, Ink);
+        options.Children.Add(maintenanceHint);
         launch = Check("Open Composer when setup finishes", true);
         options.Children.Add(launch);
 
@@ -164,6 +195,22 @@ internal sealed class SetupWindow : Window
         Closing += (_, e) => { if (busy) e.Cancel = true; };
     }
 
+    private void AddAction(SetupAction value, string title, string description)
+    {
+        var choice = new RadioButton
+        {
+            Content = Text(title, 15, Ink), Foreground = Ink, GroupName = "SetupAction",
+            IsChecked = action == value, Margin = new Thickness(0, 12, 0, 0),
+        };
+        System.Windows.Automation.AutomationProperties.SetName(choice, title);
+        System.Windows.Automation.AutomationProperties.SetHelpText(choice, description);
+        choice.Checked += (_, _) => action = value;
+        welcome.Children.Add(choice);
+        var hint = Text(description, 13, Muted);
+        hint.Margin = new Thickness(18, 2, 0, 0);
+        welcome.Children.Add(hint);
+    }
+
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
@@ -181,14 +228,20 @@ internal sealed class SetupWindow : Window
             page = 1;
             welcome.Visibility = Visibility.Collapsed;
             stageCard.Visibility = Visibility.Visible;
-            stageLabel.Text = "02 / 03   ·   Installation";
-            heading.Text = "Installation options";
-            primary.Content = existingFolder is null ? "Install" : "Update";
+            stageLabel.Text = "02 / 03   ·   Confirm";
+            heading.Text = ActionLabel + " Composer";
+            primary.Content = action == SetupAction.Uninstall ? "Uninstall Composer" : ActionLabel;
+            installOptions.Visibility = action == SetupAction.Install ? Visibility.Visible : Visibility.Collapsed;
+            maintenanceHint.Visibility = action == SetupAction.Install ? Visibility.Collapsed : Visibility.Visible;
+            maintenanceHint.Text = action == SetupAction.Uninstall
+                ? "Windows Installer will remove Composer and its shortcuts. Projects and preferences stay in your Windows profile."
+                : "Windows Installer will repair the installed version of Composer. Your projects and preferences stay available.";
+            launch.Visibility = action == SetupAction.Uninstall ? Visibility.Collapsed : Visibility.Visible;
             cancel.Content = "Back";
             AnimatePage();
             return;
         }
-        await InstallOrFinishAsync();
+        await RunOrFinishAsync();
     }
 
     private void BackOrClose()
@@ -198,7 +251,7 @@ internal sealed class SetupWindow : Window
         stageCard.Visibility = Visibility.Collapsed;
         welcome.Visibility = Visibility.Visible;
         stageLabel.Text = "01 / 03   ·   Welcome";
-        heading.Text = existingFolder is null ? "Install Composer" : "Update Composer";
+        heading.Text = existingFolder is null ? "Install Composer" : "Manage Composer";
         primary.Content = "Continue";
         cancel.Content = "Cancel";
         detail.Text = "";
@@ -289,14 +342,15 @@ internal sealed class SetupWindow : Window
         // The association is also present in earlier versions that did not record InstallFolder.
         using var settings = Registry.CurrentUser.OpenSubKey(@"Software\ComposerDesktop");
         if (settings?.GetValue("Installed") is not int installed || installed != 1) return null;
-        if (settings.GetValue("InstallFolder") is string path && File.Exists(Path.Combine(path, Executable))) return Path.GetFullPath(path);
+        if (settings.GetValue("InstallFolder") is string path && Path.IsPathFullyQualified(path) && !path.StartsWith(@"\\"))
+            return Path.GetFullPath(path);
         using var association = Registry.CurrentUser.OpenSubKey(@"Software\Classes\BetterLyricsComposer.Project\shell\open\command");
         if (association?.GetValue(null) is string command && command.StartsWith('"'))
         {
             var end = command.IndexOf('"', 1);
-            if (end > 1 && File.Exists(command[1..end])) return Path.GetDirectoryName(command[1..end]);
+            if (end > 1 && Path.IsPathFullyQualified(command[1..end])) return Path.GetDirectoryName(command[1..end]);
         }
-        return DefaultFolder;
+        return Path.Combine(LocalAppData, "Better Lyrics Composer");
     }
 
     private void Browse()
@@ -339,21 +393,22 @@ internal sealed class SetupWindow : Window
         {
             progress.BeginAnimation(ProgressBar.ValueProperty, new DoubleAnimation(Math.Clamp(n, 0, 100), TimeSpan.FromMilliseconds(120)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
             TaskbarItemInfo.ProgressValue = Math.Clamp(n, 0, 100) / 100;
-            progressText.Text = $"Installing · {n:0}%";
+            progressText.Text = $"{WorkingLabel} · {n:0}%";
         }
-        else progressText.Text = "Installing…";
+        else progressText.Text = WorkingLabel + " Composer";
     }
 
-    private async Task InstallOrFinishAsync()
+    private async Task RunOrFinishAsync()
     {
         if (busy) return;
         if (installed)
         {
             try
             {
-                if (launch.IsChecked == true)
+                if (launch.IsVisible && launch.IsChecked == true)
                 {
-                    using var process = Process.Start(new ProcessStartInfo(Path.Combine(destination!, Executable)) { UseShellExecute = true, WorkingDirectory = destination! });
+                    using var process = Process.Start(new ProcessStartInfo(Path.Combine(destination!, Executable))
+                    { UseShellExecute = true, WorkingDirectory = destination! });
                     if (process is null) throw new InvalidOperationException("Composer did not start.");
                 }
                 Close();
@@ -363,11 +418,11 @@ internal sealed class SetupWindow : Window
         }
         try
         {
-            destination = ValidateFolder();
+            destination = action == SetupAction.Install ? ValidateFolder() : existingFolder;
             var running = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(Executable));
             try
             {
-                if (running.Length > 0) throw new InvalidOperationException("Close Composer and save your work before installing.");
+                if (running.Length > 0) throw new InvalidOperationException("Save your work and close Composer before continuing.");
             }
             finally { foreach (var process in running) process.Dispose(); }
         }
@@ -378,10 +433,11 @@ internal sealed class SetupWindow : Window
         options.Visibility = Visibility.Collapsed;
         progressPanel.Visibility = Visibility.Visible;
         page = 2;
-        stageLabel.Text = "03 / 03   ·   Installing";
-        heading.Text = "Installing Composer";
+        stageLabel.Text = "03 / 03   ·   " + WorkingLabel;
+        heading.Text = WorkingLabel + " Composer";
         AnimatePage();
-        detail.Text = "Extracting and verifying the installer…";
+        detail.Text = action == SetupAction.Install ? "Checking the included installer." : "Preparing Windows Installer.";
+        progressText.Text = WorkingLabel + " Composer";
         progress.BeginAnimation(ProgressBar.ValueProperty, null);
         progress.Value = 0;
         progress.IsIndeterminate = true;
@@ -391,38 +447,35 @@ internal sealed class SetupWindow : Window
         var log = Path.Combine(staging, "install.log");
         try
         {
-            await Task.Run(async () =>
+            void Report(double? value) => Dispatcher.BeginInvoke(new Action(() => ShowProgress(value)));
+            uint result;
+            Directory.CreateDirectory(staging);
+            if (action == SetupAction.Install)
             {
-                Directory.CreateDirectory(staging);
-                var assembly = Assembly.GetExecutingAssembly();
-                using var hashStream = assembly.GetManifestResourceStream("Composer.Setup.Package.sha256") ?? throw new InvalidDataException("Missing installer checksum.");
-                using var reader = new StreamReader(hashStream);
-                var expected = (await reader.ReadToEndAsync()).Trim();
-                using var embedded = assembly.GetManifestResourceStream("Composer.Setup.Package.msi") ?? throw new InvalidDataException("Missing embedded installer.");
-                await using (var output = new FileStream(package, FileMode.CreateNew, FileAccess.Write, FileShare.None, 128 * 1024, true))
-                    await embedded.CopyToAsync(output);
-                using var verified = new FileStream(package, FileMode.Open, FileAccess.Read, FileShare.Read);
-                if (!Convert.ToHexString(SHA256.HashData(verified)).Equals(expected, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("The embedded installer failed verification.");
-            });
-            heading.Text = existingFolder is null ? "Installing Composer" : "Updating Composer";
-            detail.Text = (existingFolder is null ? "Installing to " : "Updating the installation in ") + destination;
-            using var locked = new FileStream(package, FileMode.Open, FileAccess.Read, FileShare.Read);
-            var result = await Task.Run(() => WindowsInstaller.Install(package, destination!, log,
-                n => Dispatcher.BeginInvoke(new Action(() => ShowProgress(n))), shortcut));
+                await Task.Run(() => ExtractPackageAsync(package));
+                detail.Text = destination;
+                using var locked = new FileStream(package, FileMode.Open, FileAccess.Read, FileShare.Read);
+                result = await Task.Run(() => WindowsInstaller.Install(package, destination!, log, Report, shortcut));
+            }
+            else
+            {
+                var remove = action == SetupAction.Uninstall;
+                result = await Task.Run(() => WindowsInstaller.Maintain(remove, log, Report));
+            }
+
             if (result != 0 && result != 3010 && result != 1641)
                 throw new InvalidOperationException(InstallerError(result));
             installed = true;
             ShowProgress(100);
-            progressText.Text = "Installation complete";
-            heading.Text = "Composer is ready";
+            progressText.Text = ActionLabel + " complete";
+            heading.Text = action == SetupAction.Uninstall ? "Composer was removed" : "Composer is ready";
             stageLabel.Text = "03 / 03   ·   Complete";
-            subtitle.Text = version + " · Installed successfully";
-            detail.Text = result == 0 ? "Installed to " + destination : "Windows needs to restart to finish the installation.";
-            if (result != 0) launch.IsChecked = false;
-            // Keep only the launch choice on the completion screen.
-            options.Visibility = Visibility.Visible;
-            foreach (UIElement child in options.Children) child.Visibility = child == launch ? Visibility.Visible : Visibility.Collapsed;
+            subtitle.Text = ActionLabel + " finished";
+            detail.Text = result != 0 ? "Restart Windows to finish." : action == SetupAction.Uninstall
+                ? "Your projects and preferences are still in your Windows profile." : destination;
+            options.Visibility = result == 0 && action != SetupAction.Uninstall && destination is not null
+                && File.Exists(Path.Combine(destination, Executable)) ? Visibility.Visible : Visibility.Collapsed;
+            installOptions.Visibility = maintenanceHint.Visibility = Visibility.Collapsed;
             primary.Content = "Finish";
             cancel.Visibility = Visibility.Collapsed;
         }
@@ -436,7 +489,7 @@ internal sealed class SetupWindow : Window
             TaskbarItemInfo.ProgressState = TaskbarItemProgressState.Error;
             options.Visibility = Visibility.Visible;
             progressPanel.Visibility = Visibility.Collapsed;
-            primary.Content = "Try again";
+            primary.Content = action == SetupAction.Uninstall ? "Retry uninstall" : "Try again";
         }
         finally
         {
@@ -445,10 +498,25 @@ internal sealed class SetupWindow : Window
             try
             {
                 File.Delete(package);
-                if (installed) Directory.Delete(staging, true);
+                if (installed && File.Exists(log)) File.Delete(log);
+                if (Directory.Exists(staging) && !File.Exists(log)) Directory.Delete(staging);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }
+    }
+
+    private static async Task ExtractPackageAsync(string package)
+    {
+        var assembly = Assembly.GetExecutingAssembly();
+        using var hashStream = assembly.GetManifestResourceStream("Composer.Setup.Package.sha256") ?? throw new InvalidDataException("Missing installer checksum.");
+        using var reader = new StreamReader(hashStream);
+        var expected = (await reader.ReadToEndAsync()).Trim();
+        using var embedded = assembly.GetManifestResourceStream("Composer.Setup.Package.msi") ?? throw new InvalidDataException("Missing embedded installer.");
+        await using (var output = new FileStream(package, FileMode.CreateNew, FileAccess.Write, FileShare.None, 128 * 1024, true))
+            await embedded.CopyToAsync(output);
+        using var verified = new FileStream(package, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (!Convert.ToHexString(SHA256.HashData(verified)).Equals(expected, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("The embedded installer failed verification.");
     }
 
     private static string InstallerError(uint code) => code switch
