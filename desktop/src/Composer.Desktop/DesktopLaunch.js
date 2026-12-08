@@ -1,6 +1,76 @@
 (() => {
   const bridge = window.chrome?.webview;
-  if (window !== window.top || location.origin !== "http://localhost:4173" || !bridge) return;
+  if (window !== window.top || !bridge) return;
+  const isPopout = location.origin === "http://127.0.0.1:4173" &&
+    location.pathname.replace(/\/$/, "") === "/preview-frame" &&
+    location.search === "?parent=http%3A%2F%2Flocalhost%3A4173" && !location.hash;
+  if (!isPopout && location.origin !== "http://localhost:4173") return;
+
+  function installWindowControls() {
+    const controls = document.createElement("div");
+    controls.className = "desktop-window-buttons";
+    controls.setAttribute("role", "group");
+    controls.setAttribute("aria-label", "Window controls");
+    controls.innerHTML = `
+      <button type="button" data-command="minimize" aria-label="Minimize" title="Minimize">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9"/></svg>
+      </button>
+      <button type="button" data-command="maximize-or-restore" aria-label="Maximize" title="Maximize">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="5.5" width="7.5" height="7.5" rx="1.25"/><path d="M5.5 5.5v-1.25A1.25 1.25 0 0 1 6.75 3h5A1.25 1.25 0 0 1 13 4.25v5a1.25 1.25 0 0 1-1.25 1.25H10.5"/></svg>
+      </button>
+      <button type="button" data-command="close" aria-label="Close" title="Close">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg>
+      </button>`;
+    controls.addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-command]");
+      if (button) bridge.postMessage({ kind: "window-command", command: button.dataset.command });
+    });
+    const maximize = controls.querySelector('[data-command="maximize-or-restore"]');
+    const fallback = document.createElement("div");
+    fallback.className = "desktop-window-bar";
+    fallback.append(controls);
+    document.addEventListener("DOMContentLoaded", () => {
+      if (isPopout) {
+        // The standalone preview normally fills the viewport. Give the shared bar its own row.
+        document.body.style.display = "grid";
+        document.body.style.height = "100dvh";
+        document.body.style.gridTemplateRows = "auto minmax(0, 1fr)";
+        document.body.style.overflow = "hidden";
+        const style = document.createElement("style");
+        style.textContent = "#root { min-height: 0; height: 100%; overflow: hidden; } #root > .h-dvh { height: 100%; }";
+        document.head.append(style);
+        fallback.style.height = "3.5rem";
+        fallback.style.alignItems = "center";
+        fallback.style.userSelect = "none";
+      }
+      document.body.prepend(fallback);
+      bridge.postMessage({ kind: "window-controls-ready" });
+    }, { once: true });
+    if (!isPopout) window.addEventListener("composer-desktop:window-controls", (event) => {
+      if (event.detail instanceof HTMLElement) {
+        event.detail.append(controls);
+        fallback.hidden = true;
+      } else {
+        fallback.append(controls);
+        fallback.hidden = false;
+      }
+    });
+  
+    bridge.addEventListener("message", (event) => {
+      const { kind } = event.data ?? {};
+      if (kind === "window-state") {
+        const label = event.data.maximized ? "Restore" : "Maximize";
+        maximize.toggleAttribute("data-maximized", event.data.maximized);
+        maximize.setAttribute("aria-label", label);
+        maximize.title = label;
+      }
+    });
+  }
+
+  installWindowControls();
+  // The preview only receives caption controls, never the editor's desktop integrations.
+  if (isPopout) return;
 
   const paletteKeys = ["bg-dark", "bg", "text", "accent", "on-accent"];
   let previousPalette = "";
@@ -101,43 +171,6 @@
     }
   }, { capture: true });
 
-  const controls = document.createElement("div");
-  controls.className = "desktop-window-buttons";
-  controls.setAttribute("role", "group");
-  controls.setAttribute("aria-label", "Window controls");
-  controls.innerHTML = `
-    <button type="button" data-command="minimize" aria-label="Minimize" title="Minimize">
-      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9"/></svg>
-    </button>
-    <button type="button" data-command="maximize-or-restore" aria-label="Maximize" title="Maximize">
-      <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg>
-      <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="5.5" width="7.5" height="7.5" rx="1.25"/><path d="M5.5 5.5v-1.25A1.25 1.25 0 0 1 6.75 3h5A1.25 1.25 0 0 1 13 4.25v5a1.25 1.25 0 0 1-1.25 1.25H10.5"/></svg>
-    </button>
-    <button type="button" data-command="close" aria-label="Close" title="Close">
-      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg>
-    </button>`;
-  controls.addEventListener("click", (event) => {
-    const button = event.target.closest("button[data-command]");
-    if (button) bridge.postMessage({ kind: "window-command", command: button.dataset.command });
-  });
-  const maximize = controls.querySelector('[data-command="maximize-or-restore"]');
-  const fallback = document.createElement("div");
-  fallback.className = "desktop-window-bar";
-  fallback.append(controls);
-  document.addEventListener("DOMContentLoaded", () => {
-    document.body.prepend(fallback);
-    bridge.postMessage({ kind: "window-controls-ready" });
-  }, { once: true });
-  window.addEventListener("composer-desktop:window-controls", (event) => {
-    if (event.detail instanceof HTMLElement) {
-      event.detail.append(controls);
-      fallback.hidden = true;
-    } else {
-      fallback.append(controls);
-      fallback.hidden = false;
-    }
-  });
-
   function sendPresencePreferences() {
     window.dispatchEvent(new CustomEvent("composer-desktop:presence-preferences", { detail: presencePreferences }));
   }
@@ -181,12 +214,6 @@
     if (kind === "desktop-settings-state") {
       recoveryCopies = event.data.recoveryCopies === true;
       window.dispatchEvent(new CustomEvent("composer-desktop:settings-state", { detail: event.data }));
-    }
-    if (kind === "window-state") {
-      const label = event.data.maximized ? "Restore" : "Maximize";
-      maximize.toggleAttribute("data-maximized", event.data.maximized);
-      maximize.setAttribute("aria-label", label);
-      maximize.title = label;
     }
     if (kind === "open-files" && consumer) {
       consumer({ files: Array.from(event.additionalObjects ?? []) });

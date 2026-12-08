@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Interop;
+using Microsoft.Web.WebView2.Wpf;
 
 namespace Composer.Desktop;
 
@@ -9,25 +10,27 @@ public partial class MainWindow
 {
     private const uint MonitorDefaultToNearest = 2;
 
-    private void FitEditorToWorkArea()
+    private void FitEditorToWorkArea() => FitWebViewToWorkArea(this, ClientArea, Editor);
+
+    private static void FitWebViewToWorkArea(Window window, FrameworkElement clientArea, WebView2 webView)
     {
-        if (WindowState != WindowState.Maximized)
+        if (window.WindowState != WindowState.Maximized)
         {
-            if (Editor.Margin != default) Editor.Margin = default;
+            if (webView.Margin != default) webView.Margin = default;
             return;
         }
 
-        if (PresentationSource.FromVisual(ClientArea) is not HwndSource { CompositionTarget: { } target } source) return;
+        if (PresentationSource.FromVisual(clientArea) is not HwndSource { CompositionTarget: { } target } source) return;
         var monitor = MonitorFromWindow(source.Handle, MonitorDefaultToNearest);
         var info = new MonitorInfo { Size = (uint)Marshal.SizeOf<MonitorInfo>() };
         if (monitor == IntPtr.Zero || !GetMonitorInfo(monitor, ref info)) return;
 
         // WindowChrome clips the invisible resize frame when maximized, while WPF still lays it out.
         // Inset the WebView by the clipped pixels so the entire header and workspace stay visible.
-        var topLeft = ClientArea.PointToScreen(new Point(0, 0));
-        var bottomRight = ClientArea.PointToScreen(new Point(ClientArea.ActualWidth, ClientArea.ActualHeight));
+        var topLeft = clientArea.PointToScreen(new Point(0, 0));
+        var bottomRight = clientArea.PointToScreen(new Point(clientArea.ActualWidth, clientArea.ActualHeight));
         var toDip = target.TransformFromDevice;
-        Editor.Margin = new Thickness(
+        webView.Margin = new Thickness(
             Math.Max(0, info.WorkArea.Left - topLeft.X) * toDip.M11,
             Math.Max(0, info.WorkArea.Top - topLeft.Y) * toDip.M22,
             Math.Max(0, bottomRight.X - info.WorkArea.Right) * toDip.M11,
@@ -45,19 +48,21 @@ public partial class MainWindow
         }));
     }
 
-    private void RunWindowCommand(string? command)
+    private void RunWindowCommand(string? command) => RunWindowCommand(this, command);
+
+    private static void RunWindowCommand(Window window, string? command)
     {
         switch (command)
         {
             case "minimize":
-                SystemCommands.MinimizeWindow(this);
+                SystemCommands.MinimizeWindow(window);
                 break;
             case "maximize-or-restore":
-                if (WindowState == WindowState.Maximized) SystemCommands.RestoreWindow(this);
-                else SystemCommands.MaximizeWindow(this);
+                if (window.WindowState == WindowState.Maximized) SystemCommands.RestoreWindow(window);
+                else SystemCommands.MaximizeWindow(window);
                 break;
             case "close":
-                Close();
+                window.Close();
                 break;
         }
     }

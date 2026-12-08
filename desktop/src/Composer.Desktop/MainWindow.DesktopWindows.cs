@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Shell;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using Forms = System.Windows.Forms;
@@ -78,13 +81,34 @@ public partial class MainWindow
         using var deferral = request.GetDeferral();
         if (lyricsPopout is not null) { lyricsPopout.Activate(); return; }
         var preview = new WebView2();
+        var clientArea = new Grid { UseLayoutRounding = true };
+        clientArea.Children.Add(preview);
         var window = new Window
         {
             Title = "Composer Lyrics Preview", Width = 780, Height = 540, MinWidth = 320, MinHeight = 240,
-            WindowStartupLocation = WindowStartupLocation.CenterScreen, Content = preview,
+            WindowStartupLocation = WindowStartupLocation.CenterScreen, Content = clientArea, Icon = Icon,
             Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(26, 26, 28)),
         };
+        WindowChrome.SetWindowChrome(window, new WindowChrome
+        {
+            CaptionHeight = 0, ResizeBorderThickness = new Thickness(0), GlassFrameThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(20), UseAeroCaptionButtons = false,
+        });
         lyricsPopout = window;
+        window.StateChanged += (_, _) =>
+        {
+            FitWebViewToWorkArea(window, clientArea, preview);
+            SendPopoutWindowState();
+        };
+        window.LocationChanged += (_, _) => FitWebViewToWorkArea(window, clientArea, preview);
+        window.DpiChanged += (_, _) => FitWebViewToWorkArea(window, clientArea, preview);
+        clientArea.SizeChanged += (_, _) => FitWebViewToWorkArea(window, clientArea, preview);
+
+        void SendPopoutWindowState()
+        {
+            if (lyricsPopout != window || preview.CoreWebView2 is not { } webView || !IsLyricsPopoutAddress(webView.Source)) return;
+            webView.PostWebMessageAsJson(JsonSerializer.Serialize(new { kind = "window-state", maximized = window.WindowState == WindowState.Maximized }));
+        }
         window.Closed += (_, _) => { lyricsPopout = null; preview.Dispose(); };
         try
         {
@@ -97,16 +121,35 @@ public partial class MainWindow
             view.Settings.IsZoomControlEnabled = false;
             view.Settings.IsPinchZoomEnabled = false;
             view.Settings.IsStatusBarEnabled = false;
-            view.Settings.IsWebMessageEnabled = false;
+            view.Settings.IsWebMessageEnabled = true;
+            view.Settings.IsNonClientRegionSupportEnabled = true;
+            preview.ZoomFactor = 1;
 #if !DEBUG
             view.Settings.AreDevToolsEnabled = false;
 #endif
             view.NavigationStarting += (_, e) => e.Cancel = !IsLyricsPopoutAddress(e.Uri);
             view.NewWindowRequested += (_, e) => e.Handled = true;
             view.WindowCloseRequested += (_, _) => window.Close();
+            view.WebMessageReceived += (_, e) =>
+            {
+                if (!IsLyricsPopoutAddress(e.Source) || lyricsPopout != window) return;
+                using var message = JsonDocument.Parse(e.WebMessageAsJson);
+                var body = message.RootElement;
+                if (body.ValueKind != JsonValueKind.Object || !body.TryGetProperty("kind", out var kind) || kind.ValueKind != JsonValueKind.String) return;
+                if (kind.GetString() == "window-controls-ready") SendPopoutWindowState();
+                else if (kind.GetString() == "window-command" && body.TryGetProperty("command", out var command) && command.ValueKind == JsonValueKind.String)
+                {
+                    var action = command.GetString();
+                    Dispatcher.InvokeAsync(() => { if (lyricsPopout == window) RunWindowCommand(window, action); });
+                }
+            };
+            var launchScript = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "DesktopLaunch.js"));
+            if (lyricsPopout != window) return;
+            await view.AddScriptToExecuteOnDocumentCreatedAsync(launchScript);
+            if (lyricsPopout != window) return;
             request.NewWindow = view;
         }
-        catch (Exception error) when (error is COMException or InvalidOperationException or OperationCanceledException)
+        catch (Exception error) when (error is COMException or InvalidOperationException or OperationCanceledException or IOException)
         {
             if (lyricsPopout == window) window.Close();
             Trace.TraceWarning("Could not open lyrics preview: {0}", error.Message);
