@@ -50,6 +50,8 @@ internal sealed class LocalWebContent(string directory)
             await next(context);
         });
 
+        server.MapPost("/__desktop/native-processing.bin", NativeProcessing.HandleAsync);
+
         var contentTypes = new FileExtensionContentTypeProvider();
         contentTypes.Mappings[".mjs"] = "text/javascript";
         contentTypes.Mappings[".wasm"] = "application/wasm";

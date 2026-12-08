@@ -25,8 +25,16 @@
     <Resource Include="Composer.ico" />
     <Content Include="../../upstream/DiscordRichPresence-LICENSE.txt" Link="DiscordRichPresence-LICENSE.txt"
              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <UpToDateCheckInput Include="$(MSBuildThisFileDirectory)../../upstream/composer.json;$(MSBuildThisFileDirectory)../../upstream/desktop.patch;$(MSBuildThisFileDirectory)../../scripts/Build-Web.ps1;$(MSBuildThisFileDirectory)../../scripts/Get-ComposerFonts.ps1" />
+    <UpToDateCheckInput Include="$(MSBuildThisFileDirectory)../../upstream/composer.json;$(MSBuildThisFileDirectory)../../upstream/desktop.patch;$(MSBuildThisFileDirectory)../../scripts/Build-Web.ps1;$(MSBuildThisFileDirectory)../../scripts/Get-ComposerFonts.ps1;$(MSBuildThisFileDirectory)../../native-processing/Cargo.toml;$(MSBuildThisFileDirectory)../../native-processing/src/lib.rs" />
   </ItemGroup>
+
+  <Target Name="PrepareNativeProcessing" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec Command="cargo build --locked --release --target x86_64-pc-windows-msvc --manifest-path &quot;$(MSBuildThisFileDirectory)../../native-processing/Cargo.toml&quot; --target-dir &quot;$(MSBuildThisFileDirectory)../../.cache/native-processing&quot;" />
+    <ItemGroup>
+      <Content Include="$(MSBuildThisFileDirectory)../../.cache/native-processing/x86_64-pc-windows-msvc/release/composer_native.dll"
+               Link="composer_native.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
 
   <Target Name="PrepareComposerWeb" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true'">
     <Exec Command="pwsh -NoProfile -File &quot;$(ComposerBuildScript)&quot;" Condition="'$(SkipComposerWebBuild)' != 'true'" />

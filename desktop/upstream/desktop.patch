@@ -3407,3 +3407,671 @@ index 99b6408..a191639 100644
      rollupOptions: {
        input: {
          app: resolve(__dirname, "index.html"),
+diff --git a/src/audio/native-processing.ts b/src/audio/native-processing.ts
+new file mode 100644
+--- /dev/null
++++ b/src/audio/native-processing.ts
+@@ -0,0 +1,67 @@
++// Binary bridge to the optional native Windows DLL. Runs only in desktop workers;
++// never block the React/UI thread. All existing JS implementations remain fallbacks.
++const MAX_BYTES = 16 * 1024 * 1024;
++let unavailable = false;
++
++function call(op: number, a: number, b: number, c: number, d: number,
++  parts: readonly (Float32Array | Int32Array)[]): ArrayBuffer | null | undefined {
++  if (unavailable || import.meta.env.VITE_COMPOSER_DESKTOP !== "1" ||
++      typeof document !== "undefined" || typeof location === "undefined" ||
++      location.origin !== "http://localhost:4173") return undefined;
++  const size = 20 + parts.reduce((n, part) => n + part.byteLength, 0);
++  if (size > MAX_BYTES || [a,b,c,d].some(n => !Number.isInteger(n) || n < 0 || n > 0xffffffff)) return undefined;
++  try {
++    const request = new Uint8Array(size);
++    new Uint32Array(request.buffer, 0, 5).set([op,a,b,c,d]);
++    let offset = 20;
++    for (const part of parts) {
++      request.set(new Uint8Array(part.buffer, part.byteOffset, part.byteLength), offset);
++      offset += part.byteLength;
++    }
++    const xhr = new XMLHttpRequest();
++    xhr.open("POST", "/__desktop/native-processing.bin", false);
++    xhr.responseType = "arraybuffer";
++    xhr.setRequestHeader("Content-Type", "application/octet-stream");
++    xhr.setRequestHeader("X-Composer-Native", "1");
++    xhr.send(request);
++    if (xhr.status === 204) return null;
++    if (xhr.status === 200 && xhr.response instanceof ArrayBuffer) return xhr.response;
++    // A busy server or unsupported input must not disable later jobs.
++    return undefined;
++  } catch {
++    unavailable = true;
++    return undefined;
++  }
++}
++
++export function nativeStft(signal: Float32Array, fft: number, hop: number, center: boolean, normalized: boolean) {
++  const frames = 1 + Math.floor((center ? signal.length : signal.length - fft) / hop);
++  const bins = fft / 2 + 1;
++  const count = frames * bins;
++  if (frames <= 0 || count * 8 > MAX_BYTES) return undefined;
++  const buffer = call(1, fft, hop, signal.length, Number(center) + 2 * Number(normalized), [signal]);
++  if (!buffer || buffer.byteLength !== count * 8) return undefined;
++  // Own buffers: RoFormer transfers real and imag separately.
++  return { real: new Float32Array(buffer.slice(0, count * 4)), imag: new Float32Array(buffer.slice(count * 4)),
++    numFrames: frames, numBins: bins };
++}
++
++export function nativeIstft(spec: { real: Float32Array; imag: Float32Array }, length: number,
++  fft: number, hop: number, normalized: boolean) {
++  const result = call(2, fft, hop, length, Number(normalized), [spec.real, spec.imag]);
++  return result && result.byteLength === length * 4 ? new Float32Array(result) : undefined;
++}
++
++export function nativeCtc(emissions: { logProbs: Float32Array; classes: number }, tokens: Int32Array,
++  from: number, to: number) {
++  if (to <= from || !tokens.length || from < 0 || to * emissions.classes > emissions.logProbs.length) return undefined;
++  const result = call(3, to-from, emissions.classes, tokens.length, 0,
++    [emissions.logProbs.subarray(from*emissions.classes,to*emissions.classes),tokens]);
++  if (result === null) return null;
++  if (!result || result.byteLength !== tokens.length * 16) return undefined;
++  const view = new DataView(result);
++  return Array.from(tokens, (_,k) => ({
++    first: from + view.getInt32(k*16,true), last: from + view.getInt32(k*16+4,true),
++    logProbSum: view.getFloat64(k*16+8,true),
++  }));
++}
+diff --git a/src/audio/separation/stft.ts b/src/audio/separation/stft.ts
+--- a/src/audio/separation/stft.ts
++++ b/src/audio/separation/stft.ts
+@@ -1,234 +1,240 @@
+-const N_FFT = 4096;
+-const HOP_LENGTH = 1024;
+-const WIN_LENGTH = N_FFT;
+-
+-interface StftFraming {
+-  fftSize?: number;
+-  hop?: number;
+-  firstFrame?: number;
+-  frameCount?: number;
+-}
+-
+-// Periodic Hann window: divisor is `size` (not `size - 1`). Matches PyTorch's
+-// `torch.hann_window(size, periodic=True)`, which is what `torch.stft` uses by
+-// default. The symmetric variant (divisor `size - 1`) introduces a small but
+-// consistent shape error across every frame that gets amplified through the
+-// HTDemucs magnitude branch — audible as distortion in the separated stems.
+-const hannWindows = new Map<number, Float32Array>();
+-
+-function hannWindow(size: number): Float32Array {
+-  const cached = hannWindows.get(size);
+-  if (cached) return cached;
+-  const w = new Float32Array(size);
+-  for (let i = 0; i < size; i++) {
+-    w[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / size));
+-  }
+-  hannWindows.set(size, w);
+-  return w;
+-}
+-
+-// Recomputing cos/sin per butterfly dominated per-chunk CPU time, so build the plan once per length.
+-interface FftPlan {
+-  bitReversed: Uint32Array;
+-  cos: Float64Array;
+-  sin: Float64Array;
+-}
+-
+-const fftPlans = new Map<number, FftPlan>();
+-
+-function getFftPlan(n: number): FftPlan {
+-  const cached = fftPlans.get(n);
+-  if (cached) return cached;
+-
+-  const bits = Math.log2(n);
+-  if (!Number.isInteger(bits)) throw new Error("FFT length must be power of 2");
+-
+-  const bitReversed = new Uint32Array(n);
+-  for (let i = 0; i < n; i++) {
+-    let reversed = 0;
+-    let v = i;
+-    for (let b = 0; b < bits; b++) {
+-      reversed = (reversed << 1) | (v & 1);
+-      v >>>= 1;
+-    }
+-    bitReversed[i] = reversed;
+-  }
+-
+-  // w_k = exp(-2*pi*i*k/n) for k < n/2; a stage of size `size` uses every (n/size)-th entry.
+-  const cos = new Float64Array(n / 2);
+-  const sin = new Float64Array(n / 2);
+-  for (let k = 0; k < n / 2; k++) {
+-    const angle = (-2 * Math.PI * k) / n;
+-    cos[k] = Math.cos(angle);
+-    sin[k] = Math.sin(angle);
+-  }
+-
+-  const plan = { bitReversed, cos, sin };
+-  fftPlans.set(n, plan);
+-  return plan;
+-}
+-
+-function fftRadix2(real: Float32Array, imag: Float32Array): void {
+-  const n = real.length;
+-  const { bitReversed, cos, sin } = getFftPlan(n);
+-
+-  for (let i = 0; i < n; i++) {
+-    const j = bitReversed[i];
+-    if (j > i) {
+-      const tr = real[i];
+-      real[i] = real[j];
+-      real[j] = tr;
+-      const ti = imag[i];
+-      imag[i] = imag[j];
+-      imag[j] = ti;
+-    }
+-  }
+-
+-  for (let size = 2; size <= n; size *= 2) {
+-    const halfsize = size / 2;
+-    const tableStep = n / size;
+-    for (let i = 0; i < n; i += size) {
+-      for (let k = 0; k < halfsize; k++) {
+-        const wr = cos[k * tableStep];
+-        const wi = sin[k * tableStep];
+-        const idx = i + k;
+-        const jdx = idx + halfsize;
+-        const tr = wr * real[jdx] - wi * imag[jdx];
+-        const ti = wr * imag[jdx] + wi * real[jdx];
+-        real[jdx] = real[idx] - tr;
+-        imag[jdx] = imag[idx] - ti;
+-        real[idx] += tr;
+-        imag[idx] += ti;
+-      }
+-    }
+-  }
+-}
+-
+-function ifftRadix2(real: Float32Array, imag: Float32Array): void {
+-  const n = real.length;
+-  for (let i = 0; i < n; i++) imag[i] = -imag[i];
+-  fftRadix2(real, imag);
+-  const invN = 1 / n;
+-  for (let i = 0; i < n; i++) {
+-    real[i] *= invN;
+-    imag[i] = -imag[i] * invN;
+-  }
+-}
+-
+-interface Spectrogram {
+-  real: Float32Array;
+-  imag: Float32Array;
+-  numFrames: number;
+-  numBins: number;
+-}
+-
+-function reflectPad(signal: Float32Array, padLeft: number, padRight: number): Float32Array {
+-  const out = new Float32Array(signal.length + padLeft + padRight);
+-  out.set(signal, padLeft);
+-  // Left reflect: out[padLeft - 1 - i] = signal[1 + i]  (mirror around index 0)
+-  for (let i = 0; i < padLeft; i++) {
+-    const src = i + 1;
+-    out[padLeft - 1 - i] = signal[src < signal.length ? src : signal.length - 1];
+-  }
+-  // Right reflect: out[padLeft + signal.length + i] = signal[signal.length - 2 - i]
+-  for (let i = 0; i < padRight; i++) {
+-    const src = signal.length - 2 - i;
+-    out[padLeft + signal.length + i] = signal[src >= 0 ? src : 0];
+-  }
+-  return out;
+-}
+-
+-interface StftOptions {
+-  /** Center-pad the signal (reflect, n_fft/2 each side) before framing. Default true. */
+-  center?: boolean;
+-  /** Divide each complex coefficient by sqrt(n_fft). Default false. */
+-  normalized?: boolean;
+-}
+-
+-function stftFrameCount(signalLength: number, center = true, framing: StftFraming = {}): number {
+-  const { fftSize = N_FFT, hop = HOP_LENGTH } = framing;
+-  const framedLength = center ? signalLength + fftSize : signalLength;
+-  return 1 + Math.floor((framedLength - fftSize) / hop);
+-}
+-
+-type StftFrameVisitor = (frame: number, real: Float32Array, imag: Float32Array) => void;
+-
+-// Same samples as reflectPad, read in place so a frame range never copies the whole signal.
+-function centeredSample(signal: Float32Array, index: number): number {
+-  if (index < 0) {
+-    const src = -index;
+-    return signal[src < signal.length ? src : signal.length - 1];
+-  }
+-  if (index >= signal.length) {
+-    const src = 2 * signal.length - 2 - index;
+-    return signal[src >= 0 ? src : 0];
+-  }
+-  return signal[index];
+-}
+-
+-function forEachStftFrame(
+-  signal: Float32Array,
+-  onFrame: StftFrameVisitor,
+-  center = true,
+-  framing: StftFraming = {},
+-): void {
+-  const { fftSize = N_FFT, hop = HOP_LENGTH, firstFrame = 0 } = framing;
+-  const window = hannWindow(fftSize);
+-  const totalFrames = stftFrameCount(signal.length, center, framing);
+-  const lastFrame = Math.min(totalFrames, firstFrame + (framing.frameCount ?? totalFrames));
+-  const offset = center ? fftSize / 2 : 0;
+-  const frameReal = new Float32Array(fftSize);
+-  const frameImag = new Float32Array(fftSize);
+-
+-  for (let f = firstFrame; f < lastFrame; f++) {
+-    const start = f * hop - offset;
+-    if (start >= 0 && start + fftSize <= signal.length) {
+-      for (let i = 0; i < fftSize; i++) frameReal[i] = signal[start + i] * window[i];
+-    } else {
+-      for (let i = 0; i < fftSize; i++) frameReal[i] = centeredSample(signal, start + i) * window[i];
+-    }
+-    frameImag.fill(0);
+-    fftRadix2(frameReal, frameImag);
+-    onFrame(f, frameReal, frameImag);
+-  }
+-}
+-
+-function stft(signal: Float32Array, opts: StftOptions = {}): Spectrogram {
+-  const { center = true, normalized = false } = opts;
+-  const numFrames = stftFrameCount(signal.length, center);
+-  const numBins = N_FFT / 2 + 1;
+-  const real = new Float32Array(numFrames * numBins);
+-  const imag = new Float32Array(numFrames * numBins);
+-  const scale = normalized ? 1 / Math.sqrt(N_FFT) : 1;
+-
+-  forEachStftFrame(
+-    signal,
+-    (f, frameReal, frameImag) => {
+-      for (let b = 0; b < numBins; b++) {
+-        real[f * numBins + b] = frameReal[b] * scale;
+-        imag[f * numBins + b] = frameImag[b] * scale;
+-      }
+-    },
+-    center,
+-  );
+-
+-  return { real, imag, numFrames, numBins };
+-}
+-
+-interface IstftOptions {
+-  /** Invert coefficients produced with normalized=true. Default false. */
+-  normalized?: boolean;
+-}
+-
+-// The window is as long as the FFT, so `fftSize` sets both.
+-function istft(
+-  spec: Spectrogram,
+-  outputLength: number,
+-  opts: IstftOptions = {},
+-  framing: Pick<StftFraming, "fftSize" | "hop"> = {},
+-): Float32Array {
+-  const { normalized = false } = opts;
+-  const { fftSize = WIN_LENGTH, hop = HOP_LENGTH } = framing;
++import { nativeIstft, nativeStft } from "@/audio/native-processing";
++
++const N_FFT = 4096;
++const HOP_LENGTH = 1024;
++const WIN_LENGTH = N_FFT;
++
++interface StftFraming {
++  fftSize?: number;
++  hop?: number;
++  firstFrame?: number;
++  frameCount?: number;
++}
++
++// Periodic Hann window: divisor is `size` (not `size - 1`). Matches PyTorch's
++// `torch.hann_window(size, periodic=True)`, which is what `torch.stft` uses by
++// default. The symmetric variant (divisor `size - 1`) introduces a small but
++// consistent shape error across every frame that gets amplified through the
++// HTDemucs magnitude branch — audible as distortion in the separated stems.
++const hannWindows = new Map<number, Float32Array>();
++
++function hannWindow(size: number): Float32Array {
++  const cached = hannWindows.get(size);
++  if (cached) return cached;
++  const w = new Float32Array(size);
++  for (let i = 0; i < size; i++) {
++    w[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / size));
++  }
++  hannWindows.set(size, w);
++  return w;
++}
++
++// Recomputing cos/sin per butterfly dominated per-chunk CPU time, so build the plan once per length.
++interface FftPlan {
++  bitReversed: Uint32Array;
++  cos: Float64Array;
++  sin: Float64Array;
++}
++
++const fftPlans = new Map<number, FftPlan>();
++
++function getFftPlan(n: number): FftPlan {
++  const cached = fftPlans.get(n);
++  if (cached) return cached;
++
++  const bits = Math.log2(n);
++  if (!Number.isInteger(bits)) throw new Error("FFT length must be power of 2");
++
++  const bitReversed = new Uint32Array(n);
++  for (let i = 0; i < n; i++) {
++    let reversed = 0;
++    let v = i;
++    for (let b = 0; b < bits; b++) {
++      reversed = (reversed << 1) | (v & 1);
++      v >>>= 1;
++    }
++    bitReversed[i] = reversed;
++  }
++
++  // w_k = exp(-2*pi*i*k/n) for k < n/2; a stage of size `size` uses every (n/size)-th entry.
++  const cos = new Float64Array(n / 2);
++  const sin = new Float64Array(n / 2);
++  for (let k = 0; k < n / 2; k++) {
++    const angle = (-2 * Math.PI * k) / n;
++    cos[k] = Math.cos(angle);
++    sin[k] = Math.sin(angle);
++  }
++
++  const plan = { bitReversed, cos, sin };
++  fftPlans.set(n, plan);
++  return plan;
++}
++
++function fftRadix2(real: Float32Array, imag: Float32Array): void {
++  const n = real.length;
++  const { bitReversed, cos, sin } = getFftPlan(n);
++
++  for (let i = 0; i < n; i++) {
++    const j = bitReversed[i];
++    if (j > i) {
++      const tr = real[i];
++      real[i] = real[j];
++      real[j] = tr;
++      const ti = imag[i];
++      imag[i] = imag[j];
++      imag[j] = ti;
++    }
++  }
++
++  for (let size = 2; size <= n; size *= 2) {
++    const halfsize = size / 2;
++    const tableStep = n / size;
++    for (let i = 0; i < n; i += size) {
++      for (let k = 0; k < halfsize; k++) {
++        const wr = cos[k * tableStep];
++        const wi = sin[k * tableStep];
++        const idx = i + k;
++        const jdx = idx + halfsize;
++        const tr = wr * real[jdx] - wi * imag[jdx];
++        const ti = wr * imag[jdx] + wi * real[jdx];
++        real[jdx] = real[idx] - tr;
++        imag[jdx] = imag[idx] - ti;
++        real[idx] += tr;
++        imag[idx] += ti;
++      }
++    }
++  }
++}
++
++function ifftRadix2(real: Float32Array, imag: Float32Array): void {
++  const n = real.length;
++  for (let i = 0; i < n; i++) imag[i] = -imag[i];
++  fftRadix2(real, imag);
++  const invN = 1 / n;
++  for (let i = 0; i < n; i++) {
++    real[i] *= invN;
++    imag[i] = -imag[i] * invN;
++  }
++}
++
++interface Spectrogram {
++  real: Float32Array;
++  imag: Float32Array;
++  numFrames: number;
++  numBins: number;
++}
++
++function reflectPad(signal: Float32Array, padLeft: number, padRight: number): Float32Array {
++  const out = new Float32Array(signal.length + padLeft + padRight);
++  out.set(signal, padLeft);
++  // Left reflect: out[padLeft - 1 - i] = signal[1 + i]  (mirror around index 0)
++  for (let i = 0; i < padLeft; i++) {
++    const src = i + 1;
++    out[padLeft - 1 - i] = signal[src < signal.length ? src : signal.length - 1];
++  }
++  // Right reflect: out[padLeft + signal.length + i] = signal[signal.length - 2 - i]
++  for (let i = 0; i < padRight; i++) {
++    const src = signal.length - 2 - i;
++    out[padLeft + signal.length + i] = signal[src >= 0 ? src : 0];
++  }
++  return out;
++}
++
++interface StftOptions {
++  /** Center-pad the signal (reflect, n_fft/2 each side) before framing. Default true. */
++  center?: boolean;
++  /** Divide each complex coefficient by sqrt(n_fft). Default false. */
++  normalized?: boolean;
++}
++
++function stftFrameCount(signalLength: number, center = true, framing: StftFraming = {}): number {
++  const { fftSize = N_FFT, hop = HOP_LENGTH } = framing;
++  const framedLength = center ? signalLength + fftSize : signalLength;
++  return 1 + Math.floor((framedLength - fftSize) / hop);
++}
++
++type StftFrameVisitor = (frame: number, real: Float32Array, imag: Float32Array) => void;
++
++// Same samples as reflectPad, read in place so a frame range never copies the whole signal.
++function centeredSample(signal: Float32Array, index: number): number {
++  if (index < 0) {
++    const src = -index;
++    return signal[src < signal.length ? src : signal.length - 1];
++  }
++  if (index >= signal.length) {
++    const src = 2 * signal.length - 2 - index;
++    return signal[src >= 0 ? src : 0];
++  }
++  return signal[index];
++}
++
++function forEachStftFrame(
++  signal: Float32Array,
++  onFrame: StftFrameVisitor,
++  center = true,
++  framing: StftFraming = {},
++): void {
++  const { fftSize = N_FFT, hop = HOP_LENGTH, firstFrame = 0 } = framing;
++  const window = hannWindow(fftSize);
++  const totalFrames = stftFrameCount(signal.length, center, framing);
++  const lastFrame = Math.min(totalFrames, firstFrame + (framing.frameCount ?? totalFrames));
++  const offset = center ? fftSize / 2 : 0;
++  const frameReal = new Float32Array(fftSize);
++  const frameImag = new Float32Array(fftSize);
++
++  for (let f = firstFrame; f < lastFrame; f++) {
++    const start = f * hop - offset;
++    if (start >= 0 && start + fftSize <= signal.length) {
++      for (let i = 0; i < fftSize; i++) frameReal[i] = signal[start + i] * window[i];
++    } else {
++      for (let i = 0; i < fftSize; i++) frameReal[i] = centeredSample(signal, start + i) * window[i];
++    }
++    frameImag.fill(0);
++    fftRadix2(frameReal, frameImag);
++    onFrame(f, frameReal, frameImag);
++  }
++}
++
++function stft(signal: Float32Array, opts: StftOptions = {}): Spectrogram {
++  const { center = true, normalized = false } = opts;
++  const native = nativeStft(signal, N_FFT, HOP_LENGTH, center, normalized);
++  if (native) return native;
++  const numFrames = stftFrameCount(signal.length, center);
++  const numBins = N_FFT / 2 + 1;
++  const real = new Float32Array(numFrames * numBins);
++  const imag = new Float32Array(numFrames * numBins);
++  const scale = normalized ? 1 / Math.sqrt(N_FFT) : 1;
++
++  forEachStftFrame(
++    signal,
++    (f, frameReal, frameImag) => {
++      for (let b = 0; b < numBins; b++) {
++        real[f * numBins + b] = frameReal[b] * scale;
++        imag[f * numBins + b] = frameImag[b] * scale;
++      }
++    },
++    center,
++  );
++
++  return { real, imag, numFrames, numBins };
++}
++
++interface IstftOptions {
++  /** Invert coefficients produced with normalized=true. Default false. */
++  normalized?: boolean;
++}
++
++// The window is as long as the FFT, so `fftSize` sets both.
++function istft(
++  spec: Spectrogram,
++  outputLength: number,
++  opts: IstftOptions = {},
++  framing: Pick<StftFraming, "fftSize" | "hop"> = {},
++): Float32Array {
++  const { normalized = false } = opts;
++  const { fftSize = WIN_LENGTH, hop = HOP_LENGTH } = framing;
++  const native = nativeIstft(spec, outputLength, fftSize, hop, normalized);
++  if (native) return native;
+   const window = hannWindow(fftSize);
+   const halfWin = fftSize / 2;
+   const paddedLength = outputLength + fftSize;
+diff --git a/src/audio/separation/roformer/spectral.ts b/src/audio/separation/roformer/spectral.ts
+--- a/src/audio/separation/roformer/spectral.ts
++++ b/src/audio/separation/roformer/spectral.ts
+@@ -1,14 +1,17 @@
+-import { type Spectrogram, forEachStftFrame, istft } from "@/audio/separation/stft";
+-import { type BandLayout, RF_BINS, RF_CHUNK, RF_FFT_SIZE, RF_FRAMES, RF_HOP } from "@/audio/separation/roformer/spec";
+-
+-// -- Constants ----------------------------------------------------------------
+-
+-const FRAMING = { fftSize: RF_FFT_SIZE, hop: RF_HOP };
+-
+-// -- Transforms ---------------------------------------------------------------
+-
+-/** Unnormalised, centred (reflect) STFT of one channel of a chunk, frames by bins. */
+-function chunkSpectrogram(chunk: Float32Array): Spectrogram {
++import { nativeStft } from "@/audio/native-processing";
++import { type Spectrogram, forEachStftFrame, istft } from "@/audio/separation/stft";
++import { type BandLayout, RF_BINS, RF_CHUNK, RF_FFT_SIZE, RF_FRAMES, RF_HOP } from "@/audio/separation/roformer/spec";
++
++// -- Constants ----------------------------------------------------------------
++
++const FRAMING = { fftSize: RF_FFT_SIZE, hop: RF_HOP };
++
++// -- Transforms ---------------------------------------------------------------
++
++/** Unnormalised, centred (reflect) STFT of one channel of a chunk, frames by bins. */
++function chunkSpectrogram(chunk: Float32Array): Spectrogram {
++  const native = nativeStft(chunk, RF_FFT_SIZE, RF_HOP, true, false);
++  if (native && native.numFrames === RF_FRAMES) return native;
+   const real = new Float32Array(RF_FRAMES * RF_BINS);
+   const imag = new Float32Array(RF_FRAMES * RF_BINS);
+   forEachStftFrame(
+diff --git a/src/audio/alignment/hubertfa/ctc-viterbi.ts b/src/audio/alignment/hubertfa/ctc-viterbi.ts
+--- a/src/audio/alignment/hubertfa/ctc-viterbi.ts
++++ b/src/audio/alignment/hubertfa/ctc-viterbi.ts
+@@ -1,42 +1,46 @@
+-// CTC Viterbi forced alignment, a port of hubertfa-posttrain's ctc_viterbi
+-// (hfapt/ctc_aligner.py), which the tap-free study (TAPFREE.md) measured. Ties
+-// go the way numpy's argmax breaks them: stay, then advance, then skip.
+-
+-// -- Types --------------------------------------------------------------------
+-
+-interface CtcEmissions {
+-  /** Log-probabilities laid out [frames, classes]. Class 0 is the blank. */
+-  logProbs: Float32Array;
+-  frames: number;
+-  classes: number;
+-}
+-
+-interface TokenSpan {
+-  /** First and last frame (inclusive) the token holds on the best path. */
+-  first: number;
+-  last: number;
+-  /** Summed log-probability of the token over those frames. */
+-  logProbSum: number;
+-}
+-
+-// -- Constants ----------------------------------------------------------------
+-
+-const BLANK = 0;
+-const NEG = -1e30;
+-
+-// -- Functions ----------------------------------------------------------------
+-
+-/**
+- * Aligns `tokens` (class indices, never the blank) to frames [from, to). Returns
+- * each token's span on the best path, or null when the tokens can't fit.
+- * Backpointers take 2 bits per frame and state: about 24 MB for 4 minutes and
+- * 2,000 phones.
+- */
+-function ctcViterbi(emissions: CtcEmissions, tokens: Int32Array, from = 0, to = emissions.frames): TokenSpan[] | null {
+-  const { logProbs, classes } = emissions;
+-  const T = to - from;
+-  const S = 2 * tokens.length + 1;
+-  if (tokens.length === 0 || T <= 0) return null;
++import { nativeCtc } from "@/audio/native-processing";
++
++// CTC Viterbi forced alignment, a port of hubertfa-posttrain's ctc_viterbi
++// (hfapt/ctc_aligner.py), which the tap-free study (TAPFREE.md) measured. Ties
++// go the way numpy's argmax breaks them: stay, then advance, then skip.
++
++// -- Types --------------------------------------------------------------------
++
++interface CtcEmissions {
++  /** Log-probabilities laid out [frames, classes]. Class 0 is the blank. */
++  logProbs: Float32Array;
++  frames: number;
++  classes: number;
++}
++
++interface TokenSpan {
++  /** First and last frame (inclusive) the token holds on the best path. */
++  first: number;
++  last: number;
++  /** Summed log-probability of the token over those frames. */
++  logProbSum: number;
++}
++
++// -- Constants ----------------------------------------------------------------
++
++const BLANK = 0;
++const NEG = -1e30;
++
++// -- Functions ----------------------------------------------------------------
++
++/**
++ * Aligns `tokens` (class indices, never the blank) to frames [from, to). Returns
++ * each token's span on the best path, or null when the tokens can't fit.
++ * Backpointers take 2 bits per frame and state: about 24 MB for 4 minutes and
++ * 2,000 phones.
++ */
++function ctcViterbi(emissions: CtcEmissions, tokens: Int32Array, from = 0, to = emissions.frames): TokenSpan[] | null {
++  const { logProbs, classes } = emissions;
++  const T = to - from;
++  const S = 2 * tokens.length + 1;
++  if (tokens.length === 0 || T <= 0) return null;
++  const native = nativeCtc(emissions, tokens, from, to);
++  if (native !== undefined) return native;
+   const ext = new Int32Array(S);
+   const skip = new Uint8Array(S);
+   for (let k = 0; k < tokens.length; k++) {
